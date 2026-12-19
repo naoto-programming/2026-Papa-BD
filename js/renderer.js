@@ -1,4 +1,6 @@
 // ==================== レンダラー ====================
+// 描画ループは start() で1本だけ動かす。演出の進み具合はすべて performance.now() からの経過時間で決める。
+// playMove / showReveal / playResolution は、同じ種類を重ねて呼ぶと前のものを打ち切る（前の Promise はその場で resolve）。
 class GameRenderer {
   constructor(canvas, game) {
     this.canvas = canvas;
@@ -6,44 +8,224 @@ class GameRenderer {
     this.game = game;
     this.cellSize = 40;
     this.padding = 16;
-    this.animating = false;
-    this.animationPhase = 'idle';
-    this.animationProgress = 0;
-    this.currentResult = null;
+    this.viewSize = 0;
+    this.dpr = 1;
+    this.focusId = null;
+    this.rafId = null;
+    // 進行中の演出（種類ごとに1つだけ）
+    this.move = null;
+    this.reveal = null;
+    this.resolution = null;
+    // 時間で消えるエフェクト（{ type, t0, dur, ... }）とパーティクル
+    this.effects = [];
     this.particles = [];
-    this.playerPrevPos = new Map();
-    this.guardEffects = new Map();
-    this.reflectEffects = new Map();
-    this.chargeEffects = new Map();
-    this.bulletProgress = new Map();
-    this.hitEffects = [];
-    this.damageEffects = [];
-    this.moveArrows = new Map();
-    this.animatedImpacts = new Set(); // 新規追加
-    this.lastFrameTime = performance.now(); // 新規追加
     this.resize();
   }
-   resize() {
-     const container = document.getElementById('game-container');
-     const maxW = container.clientWidth - 16;
-     const maxH = container.clientHeight - 16;
-     this.cellSize = Math.min(Math.floor(maxW / this.game.mapSize), Math.floor(maxH / this.game.mapSize), 180);
-     this.cellSize = Math.max(this.cellSize, 30);
-    const size = this.cellSize * this.game.mapSize + this.padding * 2;
-    this.canvas.width = size * window.devicePixelRatio;
-    this.canvas.height = size * window.devicePixelRatio;
+
+  // ---------- ループと Promise ----------
+  start() {
+    if (this.rafId !== null) return;
+    const loop = () => { this.rafId = requestAnimationFrame(loop); this.draw(); };
+    this.rafId = requestAnimationFrame(loop);
+  }
+
+  stop() {
+    if (this.rafId !== null) cancelAnimationFrame(this.rafId);
+    this.rafId = null;
+  }
+
+  // slot（'move' | 'reveal' | 'resolution'）に state を置き、ms 後に外して resolve する
+  runTimed(slot, state, ms) {
+    this.cancel(slot);
+    return new Promise(resolve => {
+      state.resolve = resolve;
+      state.timer = setTimeout(() => {
+        if (this[slot] === state) this[slot] = null;
+        resolve();
+      }, Math.max(0, ms));
+      this[slot] = state;
+    });
+  }
+
+  cancel(slot) {
+    const s = this[slot];
+    if (!s) return;
+    clearTimeout(s.timer);
+    this[slot] = null;
+    s.resolve();
+  }
+
+  // 駒はすでに新しい pos にいる。prev から pos へ ms かけて動かす。
+  playMove(prev, moves, ms = 400) {
+    const state = { prev: new Map(), moves: new Map(moves || []), t0: performance.now(), ms: Math.max(1, ms) };
+    for (const [id, p] of (prev || [])) state.prev.set(id, { x: p.x, y: p.y });
+    return this.runTimed('move', state, ms);
+  }
+
+  // 各駒の上に、選んだ行動を吹き出しで出す
+  showReveal(actions, ms = 1200) {
+    const state = { actions: new Map(actions || []), t0: performance.now(), ms: Math.max(1, ms) };
+    return this.runTimed('reveal', state, ms);
+  }
+
+  // 弾を全部同じ速さ（1マス STEP_MS）で進め、step に達した命中・相殺の演出を1回ずつ出す
+  playResolution(result) {
+    const STEP = GameRenderer.STEP_MS;
+    const t0 = performance.now();
+    this.effects = [];
+    this.particles = [];
+    const hits = result.hits || [];
+    const clashes = result.clashes || [];
+    const trails = [];
+    let maxLen = 1;
+    for (const tr of result.bulletTrails || []) {
+      const path = tr.path || [];
+      if (path.length === 0) continue;
+      maxLen = Math.max(maxLen, path.length);
+      const points = path.map(p => ({ x: p.x, y: p.y }));
+      // times[i] は points[i] に着くステップ。すれ違いの相殺点（0.5 マス）は半ステップで着く。
+      const times = points.map((_, i) => i);
+      const last = points[points.length - 1];
+      if (tr.end === 'clash' && points.length >= 2 && this.isHalf(last)) times[times.length - 1] -= 0.5;
+      const realEnd = times[times.length - 1];
+      if (tr.end === 'out') {
+        // 盤外に出た弾は、端から外へ飛んでいくように少しだけ延ばす
+        const dir = this.exitDir(points, tr, result);
+        if (dir) { points.push({ x: last.x + dir.x * 0.8, y: last.y + dir.y * 0.8 }); times.push(realEnd + 0.8); }
+      }
+      const rh = hits.find(h => h.kind === 'reflect' && h.bulletId === tr.bulletId);
+      trails.push({ points, times, realEnd, reflectAt: rh ? rh.step : (tr.isReflected ? 0 : Infinity) });
+    }
+    const events = [];
+    for (const h of hits) events.push({ time: h.step * STEP, hit: h });
+    for (const c of clashes) events.push({ time: (this.isHalf(c) ? c.step - 0.5 : c.step) * STEP, clash: c });
+    events.sort((a, b) => a.time - b.time);
+    for (const id of result.charges || []) this.effects.push({ type: 'charge', id, t0, dur: GameRenderer.FX.charge });
+    const state = {
+      t0, trails, events, next: 0, textOffsets: new Map(),
+      guards: [...(result.guards || [])], reflects: [...(result.reflects || [])],
+    };
+    return this.runTimed('resolution', state, (maxLen - 1) * STEP + GameRenderer.RESOLUTION_TAIL_MS);
+  }
+
+  isHalf(p) { return !Number.isInteger(p.x) || !Number.isInteger(p.y); }
+
+  exitDir(points, tr, result) {
+    if (points.length >= 2) {
+      const a = points[points.length - 2], b = points[points.length - 1];
+      return { x: Math.sign(b.x - a.x), y: Math.sign(b.y - a.y) };
+    }
+    const a = result.actions && result.actions.get ? result.actions.get(tr.ownerId) : null;
+    return a && DIR_VEC[a.direction] ? DIR_VEC[a.direction] : null;
+  }
+
+  // ---------- サイズと座標 ----------
+  resize() {
+    const container = document.getElementById('game-container');
+    const ms = this.game.mapSize;
+    const maxW = (container ? container.clientWidth : 0) - 16 - this.padding * 2;
+    const maxH = (container ? container.clientHeight : 0) - 16 - this.padding * 2;
+    let cs = Math.min(Math.floor(maxW / ms), Math.floor(maxH / ms), 180);
+    cs = Math.max(cs, 30);
+    this.cellSize = cs;
+    const size = cs * ms + this.padding * 2;
+    const dpr = window.devicePixelRatio || 1;
+    const px = Math.round(size * dpr);
+    if (this.canvas.width !== px) this.canvas.width = px;
+    if (this.canvas.height !== px) this.canvas.height = px;
     this.canvas.style.width = size + 'px';
     this.canvas.style.height = size + 'px';
-    this.ctx.scale(window.devicePixelRatio, window.devicePixelRatio);
+    this.viewSize = size;
+    this.dpr = dpr;
+    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.draw();
   }
+
   toCanvas(pos) { return { x: this.padding + pos.x * this.cellSize, y: this.padding + pos.y * this.cellSize }; }
   toCenter(pos) { const c = this.toCanvas(pos); return { x: c.x + this.cellSize / 2, y: c.y + this.cellSize / 2 }; }
 
+  colorOf(id) {
+    const n = parseInt(String(id).slice(1), 10);
+    return PLAYER_COLORS[(Number.isFinite(n) ? n : 0) % PLAYER_COLORS.length];
+  }
+
+  prog(e, now) { return Math.min(1, Math.max(0, (now - e.t0) / e.dur)); }
+
+  // 移動アニメーション中は prev から pos へ補間した位置
+  piecePos(player, now) {
+    const m = this.move;
+    if (!m || !m.prev.has(player.id)) return player.pos;
+    const t = Math.min(1, Math.max(0, (now - m.t0) / m.ms));
+    const e = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+    const a = m.prev.get(player.id), b = player.pos;
+    return { x: a.x + (b.x - a.x) * e, y: a.y + (b.y - a.y) * e };
+  }
+
+  // ---------- 毎フレーム ----------
+  update(now) {
+    const r = this.resolution;
+    if (r) {
+      while (r.next < r.events.length && now >= r.t0 + r.events[r.next].time) {
+        const ev = r.events[r.next++];
+        this.fireEvent(r, ev, r.t0 + ev.time);
+      }
+    }
+    if (this.effects.length) this.effects = this.effects.filter(e => now < e.t0 + e.dur);
+    if (this.particles.length) this.particles = this.particles.filter(p => now < p.t0 + p.dur);
+  }
+
+  fireEvent(r, ev, t0) {
+    const FX = GameRenderer.FX;
+    if (ev.clash) {
+      const pos = { x: ev.clash.x, y: ev.clash.y };
+      this.pushText(r, pos, t0, 'CLASH!', [254, 202, 87], 'clash');
+      this.addParticles(pos, '#feca57', 12, t0);
+      return;
+    }
+    const h = ev.hit;
+    const target = this.game.players.get(h.targetId);
+    if (!target) return;
+    const pos = { x: target.pos.x, y: target.pos.y };
+    if (h.kind === 'blocked') {
+      this.effects.push({ type: 'guard', id: h.targetId, t0, dur: FX.guard });
+      this.pushText(r, pos, t0, 'GUARD!', [46, 213, 115], 'guard');
+      this.addParticles(pos, '#2ed573', 10, t0);
+    } else if (h.kind === 'reflect') {
+      this.effects.push({ type: 'reflect', id: h.targetId, t0, dur: FX.reflect });
+      this.pushText(r, pos, t0, 'REFLECT!', [255, 165, 2], 'reflect');
+      this.addParticles(pos, '#ffa502', 10, t0);
+    } else {
+      this.effects.push({ type: 'damage', id: h.targetId, t0, dur: FX.damage });
+      this.pushText(r, pos, t0, 'HIT!', [255, 71, 87], 'hit');
+      this.addParticles(pos, '#ff4757', 14, t0);
+    }
+  }
+
+  // 同じマスに文字が重なるときは、中央・左・右・その上の段…の順にずらす（マス単位）
+  pushText(r, pos, t0, text, rgb, style) {
+    const key = `${pos.x},${pos.y}`;
+    const n = r.textOffsets.get(key) || 0;
+    r.textOffsets.set(key, n + 1);
+    const col = [0, -1, 1][n % 3];
+    const offset = { x: col * 0.4, y: Math.floor(n / 3) * -0.5 };
+    this.effects.push({ type: 'hit', style, pos, t0, dur: GameRenderer.FX.hit, text, rgb, offset });
+  }
+
+  addParticles(pos, color, count, t0) {
+    for (let i = 0; i < count; i++) {
+      const angle = (Math.PI * 2 / count) * i + Math.random() * 0.8;
+      this.particles.push({ pos: { x: pos.x, y: pos.y }, vx: Math.cos(angle), vy: Math.sin(angle), color, size: 3 + Math.random() * 4, t0, dur: GameRenderer.FX.particle });
+    }
+  }
+
   draw() {
-    const ctx = this.ctx, cs = this.cellSize, pad = this.padding, ms = this.game.mapSize;
-    const w = this.canvas.width / window.devicePixelRatio, h = this.canvas.height / window.devicePixelRatio;
-    ctx.clearRect(0, 0, w, h);
-    ctx.fillStyle = '#07070a'; ctx.fillRect(0, 0, w, h);
+    const now = performance.now();
+    this.update(now);
+    const ctx = this.ctx, cs = this.cellSize, pad = this.padding, ms = this.game.mapSize, size = this.viewSize;
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.clearRect(0, 0, size, size);
+    ctx.fillStyle = '#07070a'; ctx.fillRect(0, 0, size, size);
     for (let y = 0; y < ms; y++) {
       for (let x = 0; x < ms; x++) {
         const px = pad + x * cs, py = pad + y * cs;
@@ -55,30 +237,27 @@ class GameRenderer {
     ctx.strokeStyle = '#2a2a3a'; ctx.lineWidth = 3; ctx.strokeRect(pad, pad, ms * cs, ms * cs);
     ctx.fillStyle = '#3a3a4a'; ctx.font = `${Math.max(8, cs * 0.18)}px monospace`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     for (let i = 0; i < ms; i++) { ctx.fillText(i.toString(), pad + i * cs + cs / 2, pad - 5); ctx.fillText(i.toString(), pad - 5, pad + i * cs + cs / 2); }
-    this.drawParticles(ctx);
-    this.drawGuardEffects(ctx);
-    this.drawReflectEffects(ctx);
-    this.drawChargeEffects(ctx);
-    this.drawHitEffects(ctx);
-    this.drawDamageEffects(ctx);
-    if (this.animating && this.currentResult) { this.drawMoveArrows(ctx); this.drawAnimatedBullets(ctx); }
-    for (const [id, player] of this.game.players) this.drawPlayer(ctx, player);
+
+    this.drawMoveArrows(ctx, now);
+    this.drawBullets(ctx, now);
+    this.drawAuras(ctx, now);
+    this.drawParticles(ctx, now);
+    this.drawGuardEffects(ctx, now);
+    this.drawReflectEffects(ctx, now);
+    for (const player of this.game.players.values()) this.drawPlayer(ctx, player, now);
+    this.drawChargeEffects(ctx, now);
+    this.drawDamageEffects(ctx, now);
+    this.drawHitEffects(ctx, now);
+    this.drawRevealBubbles(ctx, now);
   }
 
-  drawPlayer(ctx, player) {
-    let pos = player.pos;
-    if (this.animationPhase === 'movement' && this.playerPrevPos.has(player.id)) {
-      const prev = this.playerPrevPos.get(player.id);
-      const t = this.animationProgress;
-      pos = { x: prev.x + (player.pos.x - prev.x) * t, y: prev.y + (player.pos.y - prev.y) * t };
-    }
-    const c = this.toCenter(pos), cx = c.x, cy = c.y, cs = this.cellSize;
-    const radius = cs * 0.3, color = PLAYER_COLORS[parseInt(player.id.slice(1)) % PLAYER_COLORS.length];
-    const isLocal = player.id === this.game.localPlayerId;
-    const isHuman = this.game.humanPlayers.has(player.id);
+  drawPlayer(ctx, player, now) {
+    const c = this.toCenter(this.piecePos(player, now)), cx = c.x, cy = c.y, cs = this.cellSize;
+    const radius = cs * 0.3, color = this.colorOf(player.id);
+    const isFocus = this.focusId !== null && player.id === this.focusId;
     ctx.fillStyle = 'rgba(0,0,0,0.5)'; ctx.beginPath(); ctx.arc(cx + 2, cy + 4, radius, 0, Math.PI * 2); ctx.fill();
-    if (isLocal) {
-      const gr = radius + 8 + Math.sin(Date.now() / 200) * 4;
+    if (isFocus) {
+      const gr = radius + 8 + Math.sin(now / 200) * 4;
       ctx.strokeStyle = 'rgba(255,71,87,0.6)'; ctx.lineWidth = 3;
       ctx.beginPath(); ctx.arc(cx, cy, gr, 0, Math.PI * 2); ctx.stroke();
       ctx.strokeStyle = 'rgba(255,71,87,0.3)'; ctx.lineWidth = 5;
@@ -86,23 +265,25 @@ class GameRenderer {
     }
     ctx.fillStyle = color; ctx.beginPath(); ctx.arc(cx, cy, radius, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = 'rgba(255,255,255,0.25)'; ctx.beginPath(); ctx.arc(cx - radius * 0.25, cy - radius * 0.25, radius * 0.4, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = isLocal ? '#fff' : (isHuman ? 'rgba(255,255,255,0.7)' : 'rgba(255,255,255,0.4)'); ctx.lineWidth = isLocal ? 3 : 1.5;
+    ctx.strokeStyle = isFocus ? '#fff' : (player.isCPU ? 'rgba(255,255,255,0.4)' : 'rgba(255,255,255,0.7)'); ctx.lineWidth = isFocus ? 3 : 1.5;
     ctx.beginPath(); ctx.arc(cx, cy, radius, 0, Math.PI * 2); ctx.stroke();
     const shortName = player.name.length > 3 ? player.name.slice(0, 3) : player.name;
-    ctx.fillStyle = '#fff'; ctx.font = `bold ${Math.max(9, cs * 0.22)}px sans-serif`; ctx.textAlign = 'center';
+    ctx.fillStyle = '#fff'; ctx.font = `bold ${Math.max(9, cs * 0.22)}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillText(shortName, cx, cy + radius + 11);
   }
 
-  drawMoveArrows(ctx) {
+  drawMoveArrows(ctx, now) {
+    const m = this.move;
+    if (!m) return;
     const cs = this.cellSize;
-    for (const [id, move] of this.moveArrows) {
-      const prev = this.playerPrevPos.get(id); if (!prev) continue;
+    for (const [id, move] of m.moves) {
+      const prev = m.prev.get(id); if (!prev || !move) continue;
       const c = this.toCenter(prev), cx = c.x, cy = c.y;
       const dir = typeof move === 'string' ? move : move.dir;
-      const dist = typeof move === 'string' ? 1 : move.dist;
+      const dist = typeof move === 'string' ? 1 : (move.dist || 1);
       const arrowLen = cs * 0.4 * dist; let dx = 0, dy = 0;
-      switch (dir) { case 'up': dy = -arrowLen; break; case 'down': dy = arrowLen; break; case 'left': dx = -arrowLen; break; case 'right': dx = arrowLen; break; }
-      const color = PLAYER_COLORS[parseInt(id.slice(1)) % PLAYER_COLORS.length];
+      switch (dir) { case 'up': dy = -arrowLen; break; case 'down': dy = arrowLen; break; case 'left': dx = -arrowLen; break; case 'right': dx = arrowLen; break; default: continue; }
+      const color = this.colorOf(id);
       ctx.strokeStyle = color; ctx.lineWidth = 3; ctx.globalAlpha = 0.7;
       ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + dx, cy + dy); ctx.stroke();
       ctx.fillStyle = color;
@@ -113,47 +294,95 @@ class GameRenderer {
     }
   }
 
-  drawAnimatedBullets(ctx) {
-    const cs = this.cellSize;
-    for (const trail of this.currentResult.bulletTrails) {
-      const path = trail.path; if (path.length < 2) continue;
-      const key = trail.bulletId; // bulletIdを使用
-      const progress = this.bulletProgress.get(key) || 0;
-      const segIdx = Math.min(Math.floor(progress), path.length - 2);
-      const segProg = progress - segIdx;
-      if (segIdx >= path.length - 1) continue;
-      const from = path[segIdx], to = path[segIdx + 1];
-      const bx = this.padding + (from.x + (to.x - from.x) * segProg) * cs + cs / 2;
-      const by = this.padding + (from.y + (to.y - from.y) * segProg) * cs + cs / 2;
-      ctx.strokeStyle = trail.isReflected ? 'rgba(255,166,87,0.6)' : 'rgba(255,71,87,0.6)'; // 不透明度を0.6に
-      ctx.lineWidth = 5; // 線幅を5に
-      ctx.beginPath();
-      ctx.moveTo(this.padding + path[0].x * cs + cs / 2, this.padding + path[0].y * cs + cs / 2);
-      for (let i = 1; i <= segIdx + 1; i++) ctx.lineTo(this.padding + path[i].x * cs + cs / 2, this.padding + path[i].y * cs + cs / 2);
-      ctx.stroke();
-      const color = trail.isReflected ? '#ffa657' : '#ff4757';
+  // 軌跡上の s ステップ目の位置（points の間を補間。最後の点で止まる）
+  trailPoint(tr, s) {
+    const { points, times } = tr;
+    let i = 0;
+    while (i < points.length - 2 && times[i + 1] <= s) i++;
+    const span = times[i + 1] - times[i];
+    const f = span > 0 ? Math.min(1, Math.max(0, (s - times[i]) / span)) : 1;
+    const a = points[i], b = points[i + 1];
+    return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f, seg: i };
+  }
+
+  drawBullets(ctx, now) {
+    const r = this.resolution;
+    if (!r) return;
+    const cs = this.cellSize, pad = this.padding;
+    const s = Math.max(0, (now - r.t0) / GameRenderer.STEP_MS);
+    const px = p => pad + p.x * cs + cs / 2, py = p => pad + p.y * cs + cs / 2;
+    ctx.save();
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    for (const tr of r.trails) {
+      if (tr.points.length < 2) continue;
+      const fade = s <= tr.realEnd ? 1 : 1 - (s - tr.realEnd) * GameRenderer.STEP_MS / GameRenderer.BULLET_FADE_MS;
+      if (fade <= 0) continue;
+      const head = this.trailPoint(tr, Math.min(s, tr.times[tr.times.length - 1]));
+      ctx.globalAlpha = fade;
+      ctx.lineWidth = 5;
+      // 軌跡: 反射した後の区間はオレンジ
+      for (let i = 0; i <= head.seg; i++) {
+        const a = tr.points[i], b = i === head.seg ? head : tr.points[i + 1];
+        ctx.strokeStyle = i >= tr.reflectAt ? 'rgba(255,166,87,0.6)' : 'rgba(255,71,87,0.6)';
+        ctx.beginPath(); ctx.moveTo(px(a), py(a)); ctx.lineTo(px(b), py(b)); ctx.stroke();
+      }
+      const color = s >= tr.reflectAt ? '#ffa657' : '#ff4757';
+      const bx = px(head), by = py(head);
       ctx.fillStyle = color; ctx.shadowColor = color; ctx.shadowBlur = 12;
-      ctx.beginPath(); ctx.arc(bx, by, cs * 0.15, 0, Math.PI * 2); ctx.fill(); // 半径を0.15に
+      ctx.beginPath(); ctx.arc(bx, by, cs * 0.15, 0, Math.PI * 2); ctx.fill();
       ctx.shadowBlur = 0;
-      ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(bx, by, cs * 0.08, 0, Math.PI * 2); ctx.fill(); // 半径を0.08に
+      ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(bx, by, cs * 0.08, 0, Math.PI * 2); ctx.fill();
     }
+    ctx.restore();
   }
 
-  drawParticles(ctx) {
-    for (let i = this.particles.length - 1; i >= 0; i--) {
-      const p = this.particles[i]; p.life -= 0.025;
-      if (p.life <= 0) { this.particles.splice(i, 1); continue; }
-      const c = this.toCenter(p.pos);
-      ctx.globalAlpha = p.life; ctx.fillStyle = p.color;
-      ctx.beginPath(); ctx.arc(c.x + p.vx * (1 - p.life) * 35, c.y + p.vy * (1 - p.life) * 35, p.size * p.life, 0, Math.PI * 2); ctx.fill();
-      ctx.globalAlpha = 1;
-    }
-  }
-
-  drawGuardEffects(ctx) {
-    for (const [id, progress] of this.guardEffects) {
+  // 解決中、ガード・リフレクトした人に薄い盾を出しておく（何に弾かれたか分かるように）
+  drawAuras(ctx, now) {
+    const r = this.resolution;
+    if (!r) return;
+    const cs = this.cellSize;
+    for (const id of r.guards) {
       const player = this.game.players.get(id); if (!player) continue;
-      const c = this.toCenter(player.pos), cs = this.cellSize;
+      const c = this.toCenter(this.piecePos(player, now));
+      ctx.strokeStyle = 'rgba(46,213,115,0.45)'; ctx.lineWidth = 2; ctx.beginPath();
+      for (let i = 0; i < 6; i++) {
+        const angle = (Math.PI * 2 / 6) * i - Math.PI / 2, rr = cs * 0.45;
+        const x = c.x + Math.cos(angle) * rr, y = c.y + Math.sin(angle) * rr;
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.closePath(); ctx.stroke();
+      ctx.fillStyle = 'rgba(46,213,115,0.08)'; ctx.fill();
+    }
+    for (const id of r.reflects) {
+      const player = this.game.players.get(id); if (!player) continue;
+      const c = this.toCenter(this.piecePos(player, now));
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,165,2,0.5)'; ctx.lineWidth = 2; ctx.setLineDash([cs * 0.08, cs * 0.06]);
+      ctx.lineDashOffset = -now / 40;
+      ctx.beginPath(); ctx.arc(c.x, c.y, cs * 0.45, 0, Math.PI * 2); ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  drawParticles(ctx, now) {
+    const spread = Math.max(35, this.cellSize * 0.5);
+    for (const p of this.particles) {
+      const life = 1 - this.prog(p, now);
+      if (life <= 0) continue;
+      const c = this.toCenter(p.pos);
+      ctx.globalAlpha = life; ctx.fillStyle = p.color;
+      ctx.beginPath(); ctx.arc(c.x + p.vx * (1 - life) * spread, c.y + p.vy * (1 - life) * spread, p.size * life, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  drawGuardEffects(ctx, now) {
+    const cs = this.cellSize;
+    for (const e of this.effects) {
+      if (e.type !== 'guard') continue;
+      const player = this.game.players.get(e.id); if (!player) continue;
+      const progress = this.prog(e, now);
+      const c = this.toCenter(this.piecePos(player, now));
       const alpha = 1 - progress;
       ctx.strokeStyle = `rgba(46,213,115,${alpha})`; ctx.lineWidth = 3; ctx.beginPath();
       for (let i = 0; i < 6; i++) {
@@ -167,10 +396,13 @@ class GameRenderer {
     }
   }
 
-  drawReflectEffects(ctx) {
-    for (const [id, progress] of this.reflectEffects) {
-      const player = this.game.players.get(id); if (!player) continue;
-      const c = this.toCenter(player.pos), cs = this.cellSize;
+  drawReflectEffects(ctx, now) {
+    const cs = this.cellSize;
+    for (const e of this.effects) {
+      if (e.type !== 'reflect') continue;
+      const player = this.game.players.get(e.id); if (!player) continue;
+      const progress = this.prog(e, now);
+      const c = this.toCenter(this.piecePos(player, now));
       const alpha = 1 - progress;
       ctx.save(); ctx.translate(c.x, c.y); ctx.rotate(-progress * Math.PI * 6);
       ctx.strokeStyle = `rgba(255,165,2,${alpha})`; ctx.lineWidth = 2.5;
@@ -186,247 +418,186 @@ class GameRenderer {
     }
   }
 
-  // チャージエフェクトの描画関数
-  drawChargeEffects(ctx) {
-    for (const [id, progress] of this.chargeEffects) {
-      const player = this.game.players.get(id);
-      if (!player) continue;
-
-      const c = this.toCenter(player.pos);
-      const cs = this.cellSize;
+  drawChargeEffects(ctx, now) {
+    const cs = this.cellSize;
+    for (const e of this.effects) {
+      if (e.type !== 'charge') continue;
+      const player = this.game.players.get(e.id); if (!player) continue;
+      const progress = this.prog(e, now);
+      const c = this.toCenter(this.piecePos(player, now));
       const alpha = Math.sin(progress * Math.PI); // 0 -> 1 -> 0
-      const scale = 0.5 + progress * 0.5; // 0.5 -> 1.0
-
+      const scale = 0.5 + progress * 0.5;          // 0.5 -> 1.0
       ctx.save();
       ctx.translate(c.x, c.y);
       ctx.scale(scale, scale);
-      ctx.rotate(progress * Math.PI * 2); // 回転
-
+      ctx.rotate(progress * Math.PI * 2);
       // 稲妻のようなエフェクト
-      ctx.strokeStyle = `rgba(46,213,115,${alpha * 0.8})`; // 緑色
+      ctx.strokeStyle = `rgba(46,213,115,${alpha * 0.8})`;
       ctx.lineWidth = 2 + progress * 2;
       ctx.lineCap = 'round';
-
       for (let i = 0; i < 4; i++) {
         ctx.beginPath();
         const startAngle = (Math.PI / 2) * i + progress * Math.PI;
         const endAngle = startAngle + Math.PI / 4;
-        const r1 = cs * 0.3;
-        const r2 = cs * 0.45;
-
+        const r1 = cs * 0.3, r2 = cs * 0.45;
         ctx.moveTo(Math.cos(startAngle) * r1, Math.sin(startAngle) * r1);
         ctx.lineTo(Math.cos(startAngle + Math.PI / 8) * r2, Math.sin(startAngle + Math.PI / 8) * r2);
         ctx.lineTo(Math.cos(endAngle) * r1, Math.sin(endAngle) * r1);
         ctx.stroke();
       }
-
       ctx.restore();
-
       // 中央の光る円
       ctx.fillStyle = `rgba(46,213,115,${alpha * 0.3})`;
-      ctx.beginPath();
-      ctx.arc(c.x, c.y, cs * 0.2 * scale, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.beginPath(); ctx.arc(c.x, c.y, cs * 0.2 * scale, 0, Math.PI * 2); ctx.fill();
     }
   }
 
-  drawHitEffects(ctx) {
-    for (let i = this.hitEffects.length - 1; i >= 0; i--) {
-      const h = this.hitEffects[i]; h.life -= 0.025;
-      if (h.life <= 0) { this.hitEffects.splice(i, 1); continue; }
-      const c = this.toCenter(h.pos), cs = this.cellSize;
-      
-      // バウンス効果を追加
-      const bounce = Math.sin(h.life * Math.PI * 4) * 0.1;
-      const scale = 1 + (1 - h.life) * 0.8 + bounce;
-      
-      // 拡大する円（より大きく）
-      ctx.strokeStyle = `rgba(255,71,87,${h.life})`; ctx.lineWidth = 4;
-      ctx.beginPath(); ctx.arc(c.x, c.y, (cs * 0.3 + (1 - h.life) * cs * 0.9) * scale, 0, Math.PI * 2); ctx.stroke();
-      
-      // 2つ目の円（遅れて表示）
-      if (h.life < 0.8) {
-        ctx.strokeStyle = `rgba(255,165,2,${h.life * 0.7})`; ctx.lineWidth = 3;
-        ctx.beginPath(); ctx.arc(c.x, c.y, (cs * 0.2 + (0.8 - h.life) * cs * 0.7) * scale, 0, Math.PI * 2); ctx.stroke();
-      }
-      
-      // 爆発パーティクル（より多く、より大きく）
-      ctx.fillStyle = `rgba(255,255,255,${h.life})`;
-      for (let j = 0; j < 16; j++) {
-        const angle = (Math.PI * 2 / 16) * j + h.life * Math.PI * 3;
-        const dist = cs * 0.2 + (1 - h.life) * cs * 0.7;
-        const size = 4 * h.life * scale;
-        ctx.beginPath(); ctx.arc(c.x + Math.cos(angle) * dist, c.y + Math.sin(angle) * dist, size, 0, Math.PI * 2); ctx.fill();
-      }
-      
-      // 十字マーク（より大きく）
-      ctx.strokeStyle = `rgba(255,71,87,${h.life * 0.8})`; ctx.lineWidth = 4;
-      const crossSize = cs * 0.4 * (1 - h.life) * scale;
-      ctx.beginPath(); ctx.moveTo(c.x - crossSize, c.y - crossSize); ctx.lineTo(c.x + crossSize, c.y + crossSize); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(c.x + crossSize, c.y - crossSize); ctx.lineTo(c.x - crossSize, c.y + crossSize); ctx.stroke();
-
-      // テキスト表示（命中/ガード/リフレクト）- より大きく、より目立つ
-      if (h.text) {
-        const floatDistance = cs * 1.5 * (1 - h.life);
-        const offsetX = h.textOffset ? h.textOffset.x : 0;
-        const offsetY = h.textOffset ? h.textOffset.y : 0;
-        const textX = c.x + offsetX;
-        const textY = c.y - floatDistance + offsetY;
-        const fontSize = cs * 0.5 * scale;
-        ctx.font = `bold ${fontSize}px sans-serif`;
-        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.fillStyle = `rgba(255,255,255,${h.life})`;
-        ctx.shadowColor = h.textColor || '#ff4757';
-        ctx.shadowBlur = 30;
-        ctx.fillText(h.text, textX, textY);
-        ctx.shadowBlur = 0;
-        
-        // テキストの背景光
-        ctx.fillStyle = `rgba(${h.textColor === '#2ed573' ? '46,213,115' : h.textColor === '#ffa502' ? '255,165,2' : '255,71,87'},${h.life * 0.3})`;
-        ctx.beginPath(); ctx.arc(textX, textY, fontSize * 0.8, 0, Math.PI * 2); ctx.fill();
-      }
-    }
-  }
-
-  drawDamageEffects(ctx) {
+  drawDamageEffects(ctx, now) {
     const cs = this.cellSize;
-    for (let i = this.damageEffects.length - 1; i >= 0; i--) {
-      const d = this.damageEffects[i];
-      d.life -= 0.05;
-      if (d.life <= 0) {
-        this.damageEffects.splice(i, 1);
-        continue;
+    for (const e of this.effects) {
+      if (e.type !== 'damage') continue;
+      const player = this.game.players.get(e.id); if (!player) continue;
+      const life = 1 - this.prog(e, now);
+      const c = this.toCenter(this.piecePos(player, now));
+      const flash = Math.sin(life * Math.PI * 4) * 0.5 + 0.5;
+      ctx.fillStyle = `rgba(255,71,87,${life * flash * 0.8})`;
+      ctx.beginPath(); ctx.arc(c.x, c.y, cs * 0.35, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = `rgba(255,255,255,${life * flash * 0.6})`; ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.arc(c.x, c.y, cs * 0.35, 0, Math.PI * 2); ctx.stroke();
+    }
+  }
+
+  drawHitEffects(ctx, now) {
+    const cs = this.cellSize, size = this.viewSize;
+    for (const h of this.effects) {
+      if (h.type !== 'hit') continue;
+      const life = 1 - this.prog(h, now);
+      if (life <= 0) continue;
+      const c = this.toCenter(h.pos);
+      const [cr, cg, cb] = h.rgb;
+      const bounce = Math.sin(life * Math.PI * 4) * 0.1;
+      const scale = 1 + (1 - life) * 0.8 + bounce;
+      // 拡大する円
+      ctx.strokeStyle = `rgba(${cr},${cg},${cb},${life})`; ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.arc(c.x, c.y, (cs * 0.3 + (1 - life) * cs * 0.9) * scale, 0, Math.PI * 2); ctx.stroke();
+      if (h.style === 'hit') {
+        if (life < 0.8) {
+          ctx.strokeStyle = `rgba(255,165,2,${life * 0.7})`; ctx.lineWidth = 3;
+          ctx.beginPath(); ctx.arc(c.x, c.y, (cs * 0.2 + (0.8 - life) * cs * 0.7) * scale, 0, Math.PI * 2); ctx.stroke();
+        }
+        ctx.fillStyle = `rgba(255,255,255,${life})`;
+        for (let j = 0; j < 16; j++) {
+          const angle = (Math.PI * 2 / 16) * j + life * Math.PI * 3;
+          const dist = cs * 0.2 + (1 - life) * cs * 0.7;
+          ctx.beginPath(); ctx.arc(c.x + Math.cos(angle) * dist, c.y + Math.sin(angle) * dist, 4 * life * scale, 0, Math.PI * 2); ctx.fill();
+        }
+        ctx.strokeStyle = `rgba(255,71,87,${life * 0.8})`; ctx.lineWidth = 4;
+        const crossSize = cs * 0.4 * (1 - life) * scale;
+        ctx.beginPath(); ctx.moveTo(c.x - crossSize, c.y - crossSize); ctx.lineTo(c.x + crossSize, c.y + crossSize); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(c.x + crossSize, c.y - crossSize); ctx.lineTo(c.x - crossSize, c.y + crossSize); ctx.stroke();
+      } else if (h.style === 'clash') {
+        // 相殺: 放射状の光線
+        ctx.strokeStyle = `rgba(255,255,255,${life})`; ctx.lineWidth = 3; ctx.lineCap = 'round';
+        for (let j = 0; j < 10; j++) {
+          const angle = (Math.PI * 2 / 10) * j + 0.3;
+          const r1 = cs * 0.1 + (1 - life) * cs * 0.3, r2 = r1 + cs * 0.25 * life + cs * 0.1;
+          ctx.beginPath();
+          ctx.moveTo(c.x + Math.cos(angle) * r1, c.y + Math.sin(angle) * r1);
+          ctx.lineTo(c.x + Math.cos(angle) * r2, c.y + Math.sin(angle) * r2);
+          ctx.stroke();
+        }
+        ctx.lineCap = 'butt';
+        ctx.fillStyle = `rgba(${cr},${cg},${cb},${life * 0.6})`;
+        ctx.beginPath(); ctx.arc(c.x, c.y, cs * 0.18 * scale, 0, Math.PI * 2); ctx.fill();
       }
-      const player = this.game.players.get(d.playerId);
-      if (!player) continue;
-      const c = this.toCenter(player.pos);
-      const flashIntensity = Math.sin(d.life * Math.PI * 4) * 0.5 + 0.5;
-      ctx.fillStyle = `rgba(255, 71, 87, ${d.life * flashIntensity * 0.8})`;
-      ctx.beginPath();
-      ctx.arc(c.x, c.y, cs * 0.35, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = `rgba(255, 255, 255, ${d.life * flashIntensity * 0.6})`;
-      ctx.lineWidth = 4;
-      ctx.beginPath();
-      ctx.arc(c.x, c.y, cs * 0.35, 0, Math.PI * 2);
-      ctx.stroke();
+      // 文字（HIT! / GUARD! / REFLECT! / CLASH!）。盤面の外にはみ出さないようにする
+      const fontSize = Math.max(14, cs * 0.5 * Math.min(scale, 1.3));
+      ctx.font = `bold ${fontSize}px sans-serif`;
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      const tw = ctx.measureText(h.text).width;
+      const floatDistance = cs * 1.5 * (1 - life);
+      const textX = Math.min(Math.max(c.x + h.offset.x * cs, tw / 2 + 2), size - tw / 2 - 2);
+      const textY = Math.max(c.y - floatDistance + h.offset.y * cs, fontSize * 0.6);
+      ctx.fillStyle = `rgba(${cr},${cg},${cb},${life * 0.3})`;
+      ctx.beginPath(); ctx.arc(textX, textY, fontSize * 0.8, 0, Math.PI * 2); ctx.fill();
+      ctx.save();
+      ctx.fillStyle = `rgba(255,255,255,${life})`;
+      ctx.shadowColor = `rgb(${cr},${cg},${cb})`; ctx.shadowBlur = 30;
+      ctx.fillText(h.text, textX, textY);
+      ctx.restore();
     }
   }
 
-  addParticles(pos, color, count = 10) {
-    for (let i = 0; i < count; i++) {
-      const angle = (Math.PI * 2 / count) * i + Math.random() * 0.8;
-      this.particles.push({ pos: { ...pos }, vx: Math.cos(angle), vy: Math.sin(angle), color, size: 3 + Math.random() * 4, life: 1 });
+  // 行動の吹き出し: 🔋 / 🔫+矢印 / 🛡️ / 🔁
+  drawRevealBubbles(ctx, now) {
+    const rv = this.reveal;
+    if (!rv) return;
+    const cs = this.cellSize, size = this.viewSize;
+    const t = Math.min(1, Math.max(0, (now - rv.t0) / 260));
+    const c1 = 1.70158, c3 = c1 + 1;
+    const pop = Math.max(0.01, 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2)); // easeOutBack
+    const fs = Math.max(12, Math.round(cs * 0.34));
+    const emojiFont = `${fs}px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif`;
+    const arrowFont = `bold ${fs}px sans-serif`;
+    for (const [id, action] of rv.actions) {
+      const player = this.game.players.get(id);
+      if (!player || !action) continue;
+      const icon = GameRenderer.ACTION_ICONS[action.type];
+      if (!icon) continue;
+      const arrow = action.type === 'shoot' ? (GameRenderer.DIR_ARROWS[action.direction] || '') : '';
+      ctx.font = emojiFont;
+      const iconW = ctx.measureText(icon).width;
+      ctx.font = arrowFont;
+      const arrowW = arrow ? ctx.measureText(arrow).width + fs * 0.1 : 0;
+      const contentW = iconW + arrowW;
+      const bw = contentW + fs * 0.7, bh = fs * 1.5, br = Math.min(bh / 2, fs * 0.5);
+      const c = this.toCenter(this.piecePos(player, now));
+      const radius = cs * 0.3, tail = Math.max(6, cs * 0.12), tw = Math.max(4, fs * 0.28);
+      // 上に置く場所がなければ（上端の行）駒の下に出す
+      const above = c.y - radius - 2 - tail - bh >= 1;
+      const tipY = above ? c.y - radius - 2 : c.y + radius + 2;
+      const top = above ? tipY - tail - bh : tipY + tail;
+      const left = Math.min(Math.max(c.x - bw / 2, 1), size - bw - 1);
+      const tx = Math.min(Math.max(c.x, left + br + tw), left + bw - br - tw);
+      ctx.save();
+      ctx.translate(c.x, tipY); ctx.scale(pop, pop); ctx.translate(-c.x, -tipY);
+      this.bubblePath(ctx, left, top, bw, bh, br, tx, tipY, tw, above);
+      ctx.shadowColor = 'rgba(0,0,0,0.6)'; ctx.shadowBlur = 8; ctx.shadowOffsetY = 2;
+      ctx.fillStyle = '#f5f6fa'; ctx.fill();
+      ctx.shadowColor = 'transparent'; ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
+      ctx.strokeStyle = this.colorOf(id); ctx.lineWidth = 3; ctx.stroke();
+      const midY = top + bh / 2;
+      let x = left + (bw - contentW) / 2;
+      ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      ctx.font = emojiFont; ctx.fillStyle = '#111';
+      ctx.fillText(icon, x, midY);
+      if (arrow) {
+        x += iconW + fs * 0.1;
+        ctx.font = arrowFont; ctx.fillStyle = '#e8394a';
+        ctx.fillText(arrow, x, midY);
+      }
+      ctx.restore();
     }
   }
 
-  startAnimation(result) {
-    this.currentResult = result; this.animating = true; this.animationPhase = 'idle'; this.animationProgress = 0;
-    this.bulletProgress.clear(); this.chargeEffects.clear();
-    this.hitEffects = []; this.damageEffects = []; this.moveArrows.clear();
-    this.animatedImpacts.clear(); // 新規追加
-    this.playerPrevPos.clear();
-    for (const [id, player] of this.game.players) this.playerPrevPos.set(id, { ...player.pos });
-    for (const trail of result.bulletTrails) { const key = trail.bulletId; this.bulletProgress.set(key, 0); } // bulletIdで管理
-    for (const [id, dir] of result.autoMoves) this.moveArrows.set(id, dir);
-    this.hitTextOffsets = new Map();
-    this.lastFrameTime = performance.now(); // 新規追加
-    this.runAnimationSequence(result);
-  }
-
-  runAnimationSequence(result) {
-    const phases = [
-        { name: 'movement', duration: 400 },
-        { name: 'charge_animation', duration: 500 },
-        { name: 'bullet_impacts', duration: 1000 }
-    ];
-    let phaseIdx = 0;
-    const guardReflectEffectDuration = 500; // ガード/リフレクトエフェクトの持続時間
-
-    const runPhase = () => {
-      if (phaseIdx >= phases.length) { this.animating = false; this.draw(); return; }
-      const phase = phases[phaseIdx]; this.animationPhase = phase.name; this.animationProgress = 0;
-      const startTime = performance.now();
-      const animate = (now) => {
-        const elapsed = now - startTime;
-        this.lastFrameTime = now;
-
-        // 独立して進行するエフェクトの更新
-        // Mapを直接イテレートして削除すると問題があるため、一度配列に変換して処理
-        const currentGuardEffects = Array.from(this.guardEffects.entries());
-        for (const [id, progress] of currentGuardEffects) {
-            const newProgress = progress + deltaTime / guardReflectEffectDuration;
-            if (newProgress >= 1) this.guardEffects.delete(id);
-            else this.guardEffects.set(id, newProgress);
-        }
-        const currentReflectEffects = Array.from(this.reflectEffects.entries());
-        for (const [id, progress] of currentReflectEffects) {
-            const newProgress = progress + deltaTime / guardReflectEffectDuration;
-            if (newProgress >= 1) this.reflectEffects.delete(id);
-            else this.reflectEffects.set(id, newProgress);
-        }
-
-
-        // フェーズごとの処理
-        if (phase.name === 'charge_animation') {
-          for (const id of result.charges) {
-            this.chargeEffects.set(id, this.animationProgress);
-          }
-        } else if (phase.name === 'bullet_impacts') {
-          for (const trail of result.bulletTrails) {
-            const bulletKey = trail.bulletId;
-            // フェーズの進行度に合わせて銃弾のパスをアニメーション
-            const targetProgress = (trail.path.length - 1) * this.animationProgress;
-            this.bulletProgress.set(bulletKey, targetProgress);
-
-            // 銃弾の現在のグリッド位置を特定
-            const currentSegIdx = Math.floor(targetProgress);
-            // pathの範囲を超えないようにMath.minを使用
-            const currentBulletGridPos = trail.path[Math.min(currentSegIdx, trail.path.length - 1)];
-
-            // 衝突判定とエフェクトのトリガー
-            for (const hit of result.hits) {
-                // このヒットイベントが現在の銃弾によるものか、かつターゲットプレイヤーが存在するか
-                const targetPlayer = this.game.players.get(hit.targetId);
-                if (hit.bulletId === bulletKey && targetPlayer &&
-                    currentBulletGridPos.x === targetPlayer.pos.x &&
-                    currentBulletGridPos.y === targetPlayer.pos.y) {
-
-                    const impactKey = bulletKey + '_' + hit.targetId;
-                    if (!this.animatedImpacts.has(impactKey)) {
-                        this.animatedImpacts.add(impactKey);
-
-                        // テキストオフセットの計算 (既存ロジックを流用)
-                        const posKey = targetPlayer.pos.x + ',' + targetPlayer.pos.y;
-                        const offsetCount = (this.hitTextOffsets.get(posKey) || 0);
-                        this.hitTextOffsets.set(posKey, offsetCount + 1);
-                        const offsetX = (offsetCount % 3 - 1) * this.cellSize * 0.4;
-                        const offsetY = Math.floor(offsetCount / 3) * -this.cellSize * 0.5;
-
-                        if (hit.blocked) {
-                            this.guardEffects.set(hit.targetId, 0); // ガードアニメーション開始
-                            this.hitEffects.push({ pos: { ...targetPlayer.pos }, life: 1, text: 'GUARD!', textColor: '#2ed573', textOffset: { x: offsetX, y: offsetY } });
-                            this.addParticles(targetPlayer.pos, '#2ed573', 10);
-                        } else if (hit.isReflected) {
-                            this.reflectEffects.set(hit.targetId, 0); // リフレクトアニメーション開始
-                            this.hitEffects.push({ pos: { ...targetPlayer.pos }, life: 1, text: 'REFLECT!', textColor: '#ffa502', textOffset: { x: offsetX, y: offsetY } });
-                            this.addParticles(targetPlayer.pos, '#ffa502', 10);
-                        } else {
-                            this.hitEffects.push({ pos: { ...targetPlayer.pos }, life: 1, text: 'HIT!', textColor: '#ff4757', textOffset: { x: offsetX, y: offsetY } });
-                            this.addParticles(targetPlayer.pos, '#ff4757', 14);
-                            this.damageEffects.push({ playerId: hit.targetId, life: 1 });
-                        }
-                    }
-                }
-            }
-          }
-        }
-        this.draw();
-        if (this.animationProgress < 1) requestAnimationFrame(animate);
-        else { phaseIdx++; setTimeout(runPhase, 200); }
-      };
-      requestAnimationFrame(animate);
-    };
-    runPhase();
+  // 角丸の吹き出し。tailOnBottom なら下辺から (tx, tipY) へしっぽを出す
+  bubblePath(ctx, x, y, w, h, r, tx, tipY, tw, tailOnBottom) {
+    const L = x, R = x + w, T = y, B = y + h;
+    ctx.beginPath();
+    ctx.moveTo(L + r, T);
+    if (!tailOnBottom) { ctx.lineTo(tx - tw, T); ctx.lineTo(tx, tipY); ctx.lineTo(tx + tw, T); }
+    ctx.lineTo(R - r, T); ctx.arcTo(R, T, R, T + r, r);
+    ctx.lineTo(R, B - r); ctx.arcTo(R, B, R - r, B, r);
+    if (tailOnBottom) { ctx.lineTo(tx + tw, B); ctx.lineTo(tx, tipY); ctx.lineTo(tx - tw, B); }
+    ctx.lineTo(L + r, B); ctx.arcTo(L, B, L, B - r, r);
+    ctx.lineTo(L, T + r); ctx.arcTo(L, T, L + r, T, r);
+    ctx.closePath();
   }
 }
+
+GameRenderer.STEP_MS = 120;            // 弾が1マス進む時間
+GameRenderer.RESOLUTION_TAIL_MS = 700; // 最後のステップから resolve までの時間
+GameRenderer.BULLET_FADE_MS = 200;     // 弾が止まってから消えるまでの時間
+GameRenderer.FX = { particle: 650, guard: 500, reflect: 500, charge: 500, damage: 400, hit: 680 };
+GameRenderer.ACTION_ICONS = { charge: '🔋', shoot: '🔫', guard: '🛡️', reflect: '🔁' };
+GameRenderer.DIR_ARROWS = { up: '↑', down: '↓', left: '←', right: '→' };

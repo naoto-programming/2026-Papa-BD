@@ -56,7 +56,6 @@
   .log-move{color:#70a1ff;background:rgba(112,161,255,.08)}
   .log-system{color:#d2a8ff;background:rgba(210,168,255,.08)}
   .log-charge{color:#2ed573;background:rgba(46,213,115,.08)}
-  .log-p2p{color:#70a1ff;font-weight:700}
 
   /* 行動選択パネル（下部） */
   #action-panel{background:#12121a;border-top:2px solid #1e1e2e;flex-shrink:0;padding:8px;display:flex;flex-direction:column;gap:6px}
@@ -114,41 +113,38 @@
   #turn-notification{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);background:#12121a;border:3px solid #ff4757;border-radius:14px;padding:24px 48px;font-size:40px;font-weight:900;color:#ff4757;z-index:80;opacity:0;pointer-events:none;transition:opacity .3s;box-shadow:0 0 40px rgba(255,71,87,.2);letter-spacing:2px}
   #turn-notification.show{opacity:1}
 
-  #phase-notification{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);background:#12121a;border:3px solid #70a1ff;border-radius:14px;padding:20px 40px;font-size:32px;font-weight:900;color:#70a1ff;z-index:80;opacity:0;pointer-events:none;transition:opacity .3s;box-shadow:0 0 40px rgba(112,161,255,.2);letter-spacing:1px;text-align:center}
-  #phase-notification.show{opacity:1}
 
-  #auto-move-notice{position:fixed;top:60px;left:50%;transform:translateX(-50%);background:rgba(112,161,255,.15);border:1px solid rgba(112,161,255,.3);border-radius:8px;padding:8px 18px;font-size:14px;color:#70a1ff;z-index:70;opacity:0;transition:opacity .3s;pointer-events:none;white-space:nowrap}
-  #auto-move-notice.show{opacity:1}
+  #notice{position:fixed;top:60px;left:50%;transform:translateX(-50%);background:rgba(112,161,255,.15);border:1px solid rgba(112,161,255,.3);border-radius:8px;padding:8px 18px;font-size:14px;color:#70a1ff;z-index:70;opacity:0;transition:opacity .3s;pointer-events:none;white-space:nowrap}
+  #notice.show{opacity:1}
   #error-message{z-index:200}
 
-  /* P2Pパネル */
-  #p2p-panel{display:none;background:#161620;padding:10px;border-top:1px solid #1e1e2e;flex-shrink:0}
-  #p2p-panel.show{display:block}
-  #p2p-status{font-size:13px;color:#888;margin-bottom:6px}
-  #p2p-players{display:flex;gap:6px;flex-wrap:wrap}
-  .p2p-player-chip{padding:4px 10px;border-radius:6px;background:#0f0f18;border:1px solid #2a2a3a;font-size:12px}
-  .p2p-player-chip.connected{border-color:#2ed573;color:#2ed573}
-  .p2p-player-chip.host{border-color:#ffa502;color:#ffa502}
+  /* 開始画面 */
+  .setup-section-title{font-size:13px;color:#888;text-align:left;margin:4px 0;font-weight:700}
+  .player-row{display:flex;gap:6px;align-items:center;margin:6px 0}
+  .player-row-color{width:14px;height:14px;border-radius:50%;flex-shrink:0}
+  .modal .player-row input.player-name{flex:1;margin:0;min-width:0}
+  .modal .player-row button{width:auto;margin:0;padding:10px 12px;font-size:14px;letter-spacing:0;flex-shrink:0}
+  .modal .player-row .player-type{min-width:64px;background:#1a1a25;border:2px solid #2a2a3a}
+  .modal .player-row .player-type[data-type="cpu"]{border-color:#70a1ff;color:#70a1ff}
+  .modal .player-row .remove-player{background:transparent;border:2px solid #2a2a3a;color:#888}
+  .modal .player-row button:hover{transform:none;box-shadow:none}
+  .setup-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px;text-align:left}
+  .setup-grid label{font-size:12px;color:#888;display:flex;flex-direction:column;font-weight:700}
+  .rules{margin-top:14px;text-align:left;font-size:13px;color:#aaa;line-height:1.7}
+  .rules summary{cursor:pointer;color:#70a1ff;font-weight:700}
+  .rules ul{padding-left:18px;margin-top:6px}
 
-  /* 部屋リスト */
-  .room-list{max-height:200px;overflow-y:auto;margin:10px 0;background:#0a0a0f;border-radius:8px;border:1px solid #1e1e2e}
-  .room-item{display:flex;justify-content:space-between;align-items:center;padding:10px 14px;border-bottom:1px solid #1e1e2e;cursor:pointer;transition:background .2s}
-  .room-item:hover{background:#1a1a25}
-  .room-item:last-child{border-bottom:none}
-  .room-name{font-weight:700;color:#70a1ff;font-size:13px}
-  .room-info{font-size:12px;color:#888}
-  .room-join-btn{padding:6px 14px;background:#2ed573;border:none;border-radius:6px;color:#0a0a0f;font-weight:700;font-size:12px;cursor:pointer}
-  .room-join-btn:hover{background:#7ee787}
-
-  /* モード選択タブ */
-  .mode-tabs{display:flex;gap:0;margin-bottom:16px;border-bottom:2px solid #2a2a3a}
-  .mode-tab{flex:1;padding:12px;background:transparent;border:none;border-bottom:3px solid transparent;color:#888;font-size:14px;font-weight:700;cursor:pointer;transition:all .2s}
-  .mode-tab.active{color:#ff4757;border-bottom-color:#ff4757}
-  .mode-tab:hover{color:#ccc}
-
-  /* 検索アニメーション */
-  .searching{animation:searchPulse 1.5s ease-in-out infinite}
-  @keyframes searchPulse{0%,100%{opacity:1}50%{opacity:.5}}
+  /* 目隠し画面（行動パネルだけを覆う） */
+  #action-panel{position:relative}
+  #cover{position:absolute;inset:0;z-index:5;background:#12121a;border-top:4px solid #70a1ff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:8px;text-align:center}
+  #cover.hidden{display:none}
+  #cover-title{font-size:28px;font-weight:900;color:#fff;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #cover-sub{font-size:15px;color:#aaa}
+  #cover-btn{margin-top:6px;padding:14px 48px;font-size:18px;font-weight:800;border:none;border-radius:10px;background:#70a1ff;color:#fff;cursor:pointer;transition:opacity .2s}
+  #cover-btn.wait{opacity:.4}
+  .dir-btn.has-target{border-color:#2ed573;color:#2ed573;box-shadow:0 0 12px rgba(46,213,115,.45)}
+  #chooser-name{font-weight:800;font-size:16px}
+  #timer.no-limit{visibility:hidden}
 </style>
 </head>
 <body>
@@ -184,6 +180,7 @@
   <!-- 行動選択パネル（下部） -->
   <div id="action-panel">
     <div id="player-stats-display">
+      <div class="stat-item"><span id="chooser-name"></span></div>
       <div class="stat-item"><span class="stat-icon">⚡</span><span class="stat-label">MP</span><span class="stat-value" id="mp-display">3/10</span></div>
       <div class="stat-item"><span class="stat-icon">🔥</span><span class="stat-label">ST</span><span class="stat-value" id="st-display">5/10</span></div>
     </div>
@@ -218,94 +215,66 @@
       <button class="dir-btn" data-dir="left">◀</button><div class="dir-empty"></div><button class="dir-btn" data-dir="right">▶</button>
       <div class="dir-empty"></div><button class="dir-btn" data-dir="down">▼</button><div class="dir-empty"></div>
     </div>
-  </div>
-  <div id="p2p-panel">
-    <div id="p2p-status">接続状態: オフライン</div>
-    <div id="p2p-players"></div>
+    <div id="cover" class="hidden">
+      <div id="cover-title"></div>
+      <div id="cover-sub"></div>
+      <button id="cover-btn" type="button">準備OK</button>
+    </div>
   </div>
 </div>
 <div id="turn-notification">ターン 1</div>
-<div id="phase-notification">移動フェーズ</div>
-<div id="auto-move-notice">🎲 全員がランダムに移動しました</div>
+<div id="notice"></div>
 <div id="error-message" class="overlay hidden" style="background:rgba(0,0,0,0.8);"><div class="modal" style="padding:20px;border:2px solid #ff4757;"><p id="error-text" style="color:#ff4757;font-size:18px;font-weight:700;margin:0;"></p><button onclick="document.getElementById('error-message').classList.add('hidden')" style="margin-top:15px;background:#ff4757;">閉じる</button></div></div>
 
-<!-- セットアップ画面 -->
+<!-- 開始画面 -->
 <div id="setup-overlay" class="overlay">
   <div class="modal">
     <h2>⚔️ Grid Battle</h2>
-    <p>P2Pローカル通信対戦！同じWi-Fi内で友達と対戦</p>
-
-    <div class="mode-tabs">
-      <button class="mode-tab active" data-mode="host">🏠 部屋を作る</button>
-      <button class="mode-tab" data-mode="join">🔍 部屋を探す</button>
-      <button class="mode-tab" data-mode="local">🤖 CPU対戦</button>
+    <p>1台の端末を順番に回して対戦！</p>
+    <div class="setup-section-title">プレイヤー（2〜6人）</div>
+    <div id="player-rows"></div>
+    <button id="add-player-btn" class="secondary-btn" type="button">＋ プレイヤーを追加</button>
+    <div class="setup-grid">
+      <label>マップ
+        <select id="map-size">
+          <option value="5">5×5（小）</option>
+          <option value="7" selected>7×7（中）</option>
+          <option value="9">9×9（大）</option>
+          <option value="11">11×11（特大）</option>
+        </select>
+      </label>
+      <label>ターン数
+        <select id="max-turns">
+          <option value="10">10ターン</option>
+          <option value="15" selected>15ターン</option>
+          <option value="20">20ターン</option>
+        </select>
+      </label>
+      <label>1人の持ち時間
+        <select id="time-limit">
+          <option value="0" selected>なし</option>
+          <option value="10">10秒</option>
+          <option value="5">5秒</option>
+        </select>
+      </label>
+      <label id="cpu-difficulty-label">CPUの強さ
+        <select id="cpu-difficulty">
+          <option value="easy">かんたん</option>
+          <option value="normal" selected>ふつう</option>
+          <option value="hard">むずかしい</option>
+        </select>
+      </label>
     </div>
-
-    <!-- ホストモード -->
-    <div id="host-panel">
-      <p style="color:#888;font-size:12px;margin-bottom:8px;">ルールを設定して部屋を作成します</p>
-      <input type="text" id="host-name" placeholder="ホスト名" value="プレイヤー1">
-      <select id="host-map-size">
-        <option value="5">5×5（小）</option>
-        <option value="7" selected>7×7（中）</option>
-        <option value="9">9×9（大）</option>
-        <option value="11">11×11（特大）</option>
-      </select>
-      <select id="host-player-count">
-        <option value="2">2人対戦</option>
-        <option value="3">3人対戦</option>
-        <option value="4" selected>4人対戦</option>
-        <option value="5">5人対戦</option>
-        <option value="6">6人対戦</option>
-      </select>
-      <select id="host-turn-time">
-        <option value="5">5秒/ターン</option>
-        <option value="10" selected>10秒/ターン</option>
-        <option value="15">15秒/ターン</option>
-      </select>
-      <button id="create-room-btn">部屋を作成</button>
-      <div id="host-room-info" style="display:none;margin-top:12px;padding:12px;background:#0a0a0f;border-radius:8px;border:1px solid #2a2a3a;">
-        <p style="font-size:13px;color:#888;margin:0;">部屋名: <span id="host-room-name" style="color:#70a1ff;font-weight:700;"></span></p>
-        <p style="font-size:12px;color:#666;margin:4px 0 0;">参加者を待っています... (<span id="host-player-count-display">1</span>/<span id="host-max-players">4</span>)</p>
-        <div id="host-players-list" style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;"></div>
-        <button id="host-start-btn" class="secondary-btn" style="margin-top:10px;display:none;">ゲーム開始！</button>
-      </div>
-    </div>
-
-    <!-- 参加モード -->
-    <div id="join-panel" style="display:none;">
-      <p style="color:#888;font-size:12px;margin-bottom:8px;">同じWi-Fi内の部屋を自動検索</p>
-      <input type="text" id="join-name" placeholder="あなたの名前" value="プレイヤー2">
-      <button id="search-room-btn">🔍 部屋を探す</button>
-      <div id="search-status" style="margin:10px 0;font-size:13px;color:#70a1ff;display:none;" class="searching">部屋を検索中...</div>
-      <div id="room-list" class="room-list" style="display:none;"></div>
-      <div id="no-rooms" style="margin:10px 0;font-size:13px;color:#888;display:none;">部屋が見つかりませんでした<br>同じWi-Fiに接続しているか確認してください</div>
-    </div>
-
-    <!-- ローカルモード -->
-    <div id="local-panel" style="display:none;">
-      <p style="color:#888;font-size:12px;margin-bottom:8px;">CPUと対戦（オフライン）</p>
-      <input type="text" id="local-name" placeholder="あなたの名前" value="プレイヤー1">
-      <select id="local-map-size">
-        <option value="5">5×5（小）</option>
-        <option value="7" selected>7×7（中）</option>
-        <option value="9">9×9（大）</option>
-        <option value="11">11×11（特大）</option>
-      </select>
-      <select id="local-player-count">
-        <option value="2">2人</option>
-        <option value="3">3人</option>
-        <option value="4" selected>4人</option>
-        <option value="5">5人</option>
-        <option value="6">6人</option>
-      </select>
-      <select id="local-difficulty">
-        <option value="easy">かんたん</option>
-        <option value="normal" selected>ふつう</option>
-        <option value="hard">むずかしい</option>
-      </select>
-      <button id="start-local-btn">ゲーム開始</button>
-    </div>
+    <button id="start-btn" type="button">ゲーム開始</button>
+    <details class="rules">
+      <summary>あそびかた</summary>
+      <ul>
+        <li>毎ターン、全員のコマが自動で動きます。</li>
+        <li>同じ行か列に並んだ相手とだけ撃ち合えます。並んだ人は、端末を受け取ってこっそり行動を選びます。</li>
+        <li>全員が選んだら一斉に公開！ 射撃はチャージに勝ち、ガードとリフレクトは射撃に勝ちます。</li>
+        <li>弾を当てると1点。リフレクトで跳ね返した弾が当たると、跳ね返した人の1点です。</li>
+      </ul>
+    </details>
   </div>
 </div>
 
@@ -314,7 +283,8 @@
   <div class="modal">
     <h2>🏆 試合終了</h2>
     <div id="result-list"></div>
-    <button id="restart-btn">もう一度遊ぶ</button>
+    <button id="replay-btn" type="button">同じメンバーでもう一度</button>
+    <button id="back-to-setup-btn" class="secondary-btn" type="button">設定に戻る</button>
   </div>
 </div>
 
