@@ -1,6 +1,7 @@
 // ==================== レンダラー ====================
 // 描画ループは start() で1本だけ動かす。演出の進み具合はすべて performance.now() からの経過時間で決める。
-// playMove / showReveal / playResolution は、同じ種類を重ねて呼ぶと前のものを打ち切る（前の Promise はその場で resolve）。
+// playMove / showReveal / playResolution / playPickups は、同じ種類を重ねて呼ぶと前のものを打ち切る（前の Promise はその場で resolve）。
+// 何も動いていないフレームは描かない（タブレットの電池のため）。
 class GameRenderer {
   constructor(canvas, game) {
     this.canvas = canvas;
@@ -16,6 +17,11 @@ class GameRenderer {
     this.move = null;
     this.reveal = null;
     this.resolution = null;
+    this.pickup = null;
+    // 盤の ⭐ が最初に見えた時刻（新しい ⭐ をぽんと出すため）
+    this.starSeen = new Map();
+    this.lastSig = null;
+    this.wasBusy = false;
     // 時間で消えるエフェクト（{ type, t0, dur, ... }）とパーティクル
     this.effects = [];
     this.particles = [];
@@ -25,7 +31,7 @@ class GameRenderer {
   // ---------- ループと Promise ----------
   start() {
     if (this.rafId !== null) return;
-    const loop = () => { this.rafId = requestAnimationFrame(loop); this.draw(); };
+    const loop = () => { this.rafId = requestAnimationFrame(loop); if (this.needsFrame(performance.now())) this.draw(); };
     this.rafId = requestAnimationFrame(loop);
   }
 
@@ -34,7 +40,26 @@ class GameRenderer {
     this.rafId = null;
   }
 
-  // slot（'move' | 'reveal' | 'resolution'）に state を置き、ms 後に外して resolve する
+  // 動いている演出があるか、前に描いたときから盤の中身が変わったときだけ描く。
+  // 演出が終わった直後の1フレームは、消えかけのエフェクトを消すために描く。
+  needsFrame(now) {
+    const busy = !!(this.move || this.reveal || this.resolution || this.pickup) || this.effects.length > 0 || this.particles.length > 0
+      || this.focusId !== null || [...this.starSeen.values()].some(t0 => now - t0 < GameRenderer.STAR_POP_MS);
+    const need = busy || this.wasBusy || this.signature() !== this.lastSig;
+    this.wasBusy = busy;
+    return need;
+  }
+
+  signature() {
+    const parts = [this.cellSize, this.viewSize, this.dpr, this.game.mapSize];
+    for (const p of this.game.players.values()) parts.push(`${p.id}:${p.pos.x},${p.pos.y}:${p.ammo}:${p.name}`);
+    for (const st of this.game.stars || []) parts.push(`*${st.x},${st.y}`);
+    return parts.join('|');
+  }
+
+  static pointsText(n) { return '+' + n + '⭐'; }
+
+  // slot（'move' | 'reveal' | 'resolution' | 'pickup'）に state を置き、ms 後に外して resolve する
   runTimed(slot, state, ms) {
     this.cancel(slot);
     return new Promise(resolve => {
@@ -66,6 +91,17 @@ class GameRenderer {
   showReveal(actions, ms = 1200) {
     const state = { actions: new Map(actions || []), t0: performance.now(), ms: Math.max(1, ms) };
     return this.runTimed('reveal', state, ms);
+  }
+
+  // ⭐ を拾ったところに「+N⭐」ときらきらを出す。pickups: [{ id, pos, points }]
+  playPickups(pickups, ms = 700) {
+    const list = pickups || [];
+    const t0 = performance.now();
+    for (const k of list) {
+      this.effects.push({ type: 'points', pos: { x: k.pos.x, y: k.pos.y }, text: GameRenderer.pointsText(k.points), t0, dur: GameRenderer.FX.points });
+      this.addParticles(k.pos, '#feca57', 12, t0);
+    }
+    return this.runTimed('pickup', { t0 }, list.length ? ms : 0);
   }
 
   // 弾を全部同じ速さ（1マス STEP_MS）で進め、step に達した命中・相殺の演出を1回ずつ出す
@@ -178,7 +214,7 @@ class GameRenderer {
     const FX = GameRenderer.FX;
     if (ev.clash) {
       const pos = { x: ev.clash.x, y: ev.clash.y };
-      this.pushText(r, pos, t0, 'CLASH!', [254, 202, 87], 'clash');
+      this.pushText(r, pos, t0, 'ドカン！', [254, 202, 87], 'clash');
       this.addParticles(pos, '#feca57', 12, t0);
       return;
     }
@@ -188,16 +224,19 @@ class GameRenderer {
     const pos = { x: target.pos.x, y: target.pos.y };
     if (h.kind === 'blocked') {
       this.effects.push({ type: 'guard', id: h.targetId, t0, dur: FX.guard });
-      this.pushText(r, pos, t0, 'GUARD!', [46, 213, 115], 'guard');
+      this.pushText(r, pos, t0, 'ガード！', [46, 213, 115], 'guard');
       this.addParticles(pos, '#2ed573', 10, t0);
     } else if (h.kind === 'reflect') {
       this.effects.push({ type: 'reflect', id: h.targetId, t0, dur: FX.reflect });
-      this.pushText(r, pos, t0, 'REFLECT!', [255, 165, 2], 'reflect');
+      this.pushText(r, pos, t0, 'はねかえし！', [255, 165, 2], 'reflect');
       this.addParticles(pos, '#ffa502', 10, t0);
     } else {
       this.effects.push({ type: 'damage', id: h.targetId, t0, dur: FX.damage });
-      this.pushText(r, pos, t0, 'HIT!', [255, 71, 87], 'hit');
+      this.pushText(r, pos, t0, 'ヒット！', [255, 71, 87], 'hit');
       this.addParticles(pos, '#ff4757', 14, t0);
+      // 当てた人（はね返した弾ならはね返した人）の上に「+N⭐」
+      const scorer = this.game.players.get(h.shooterId);
+      if (scorer) this.effects.push({ type: 'points', pos: { x: scorer.pos.x, y: scorer.pos.y }, text: GameRenderer.pointsText(h.points || 1), t0, dur: GameRenderer.FX.points });
     }
   }
 
@@ -238,6 +277,7 @@ class GameRenderer {
     ctx.fillStyle = '#3a3a4a'; ctx.font = `${Math.max(8, cs * 0.18)}px monospace`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     for (let i = 0; i < ms; i++) { ctx.fillText(i.toString(), pad + i * cs + cs / 2, pad - 5); ctx.fillText(i.toString(), pad - 5, pad + i * cs + cs / 2); }
 
+    this.drawStars(ctx, now);
     this.drawMoveArrows(ctx, now);
     this.drawBullets(ctx, now);
     this.drawAuras(ctx, now);
@@ -248,7 +288,60 @@ class GameRenderer {
     this.drawChargeEffects(ctx, now);
     this.drawDamageEffects(ctx, now);
     this.drawHitEffects(ctx, now);
+    this.drawPointEffects(ctx, now);
     this.drawRevealBubbles(ctx, now);
+    this.lastSig = this.signature();
+  }
+
+  // 盤の ⭐。新しく出た ⭐ は STAR_POP_MS かけて大きくなる
+  drawStars(ctx, now) {
+    const stars = this.game.stars || [];
+    const keys = new Set(stars.map(st => `${st.x},${st.y}`));
+    for (const k of [...this.starSeen.keys()]) if (!keys.has(k)) this.starSeen.delete(k);
+    const cs = this.cellSize;
+    for (const st of stars) {
+      const k = `${st.x},${st.y}`;
+      if (!this.starSeen.has(k)) this.starSeen.set(k, now);
+      const t = Math.min(1, (now - this.starSeen.get(k)) / GameRenderer.STAR_POP_MS);
+      const c1 = 1.70158, c3 = c1 + 1;
+      const pop = Math.max(0.01, 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2));
+      const c = this.toCenter(st);
+      const outer = cs * 0.26 * pop, inner = outer * 0.45;
+      ctx.save();
+      ctx.beginPath();
+      for (let i = 0; i < 10; i++) {
+        const r = i % 2 === 0 ? outer : inner;
+        const a = -Math.PI / 2 + (Math.PI / 5) * i;
+        if (i === 0) ctx.moveTo(c.x + Math.cos(a) * r, c.y + Math.sin(a) * r); else ctx.lineTo(c.x + Math.cos(a) * r, c.y + Math.sin(a) * r);
+      }
+      ctx.closePath();
+      ctx.shadowColor = 'rgba(254,202,87,0.9)'; ctx.shadowBlur = cs * 0.25;
+      ctx.fillStyle = '#feca57'; ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.strokeStyle = '#fff3c4'; ctx.lineWidth = Math.max(1, cs * 0.025); ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // 「+N⭐」が上に浮かんで消える
+  drawPointEffects(ctx, now) {
+    const cs = this.cellSize, size = this.viewSize;
+    for (const e of this.effects) {
+      if (e.type !== 'points') continue;
+      const t = this.prog(e, now);
+      const c = this.toCenter(e.pos);
+      const alpha = t < 0.7 ? 1 : 1 - (t - 0.7) / 0.3;
+      const fs = Math.max(13, Math.round(cs * 0.36));
+      ctx.save();
+      ctx.font = `bold ${fs}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      const tw = ctx.measureText(e.text).width;
+      const x = Math.min(Math.max(c.x, tw / 2 + 2), size - tw / 2 - 2);
+      const y = Math.max(c.y - cs * 0.45 - t * cs * 0.8, fs * 0.6);
+      ctx.globalAlpha = alpha;
+      ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(0,0,0,0.75)'; ctx.strokeText(e.text, x, y);
+      ctx.fillStyle = '#feca57'; ctx.fillText(e.text, x, y);
+      ctx.restore();
+    }
   }
 
   drawPlayer(ctx, player, now) {
@@ -270,6 +363,26 @@ class GameRenderer {
     const label = this.labelFor(ctx, player.name);
     ctx.fillStyle = '#fff'; ctx.font = `bold ${label.size}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillText(label.text, cx, cy + radius + 11);
+    this.drawAmmo(ctx, player, cx, cy - radius);
+  }
+
+  // 駒の上に たま（●＝ある、○＝ない）
+  drawAmmo(ctx, player, cx, top) {
+    const max = typeof MAX_AMMO !== 'undefined' ? MAX_AMMO : 3;
+    const ammo = Math.max(0, Math.min(max, player.ammo || 0));
+    const r = Math.max(2.5, this.cellSize * 0.055), gap = r * 2.8;
+    const y = top - r - Math.max(2, this.cellSize * 0.03);
+    for (let i = 0; i < max; i++) {
+      const x = cx + (i - (max - 1) / 2) * gap;
+      ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
+      if (i < ammo) {
+        ctx.fillStyle = '#48dbfb'; ctx.fill();
+        ctx.strokeStyle = 'rgba(0,0,0,0.6)'; ctx.lineWidth = 1; ctx.stroke();
+      } else {
+        ctx.fillStyle = 'rgba(0,0,0,0.45)'; ctx.fill();
+        ctx.strokeStyle = 'rgba(255,255,255,0.45)'; ctx.lineWidth = 1; ctx.stroke();
+      }
+    }
   }
 
   // 駒の下の名前。マスの幅に収まるよう文字を小さくし、計算結果はマスの大きさごとに覚えておく
@@ -538,8 +651,8 @@ class GameRenderer {
         ctx.fillStyle = `rgba(${cr},${cg},${cb},${life * 0.6})`;
         ctx.beginPath(); ctx.arc(c.x, c.y, cs * 0.18 * scale, 0, Math.PI * 2); ctx.fill();
       }
-      // 文字（HIT! / GUARD! / REFLECT! / CLASH!）。盤面の外にはみ出さないようにする
-      const fontSize = Math.max(14, cs * 0.5 * Math.min(scale, 1.3));
+      // 文字（ヒット！ / ガード！ / はねかえし！ / ドカン！）。盤面の外にはみ出さないようにする
+      const fontSize = Math.max(14, cs * (h.text.length > 4 ? 0.34 : 0.45) * Math.min(scale, 1.3));
       ctx.font = `bold ${fontSize}px sans-serif`;
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       const tw = ctx.measureText(h.text).width;
@@ -626,7 +739,8 @@ class GameRenderer {
 GameRenderer.STEP_MS = 120;            // 弾が1マス進む時間
 GameRenderer.RESOLUTION_TAIL_MS = 700; // 最後のステップから resolve までの時間
 GameRenderer.BULLET_FADE_MS = 200;     // 弾が止まってから消えるまでの時間
-GameRenderer.FX = { particle: 650, guard: 500, reflect: 500, charge: 500, damage: 400, hit: 680 };
+GameRenderer.FX = { particle: 650, guard: 500, reflect: 500, charge: 500, damage: 400, hit: 680, points: 1100 };
+GameRenderer.STAR_POP_MS = 300;        // 新しい ⭐ が出てくる時間
 GameRenderer.ACTION_ICONS = { charge: '🔋', shoot: '🔫', guard: '🛡️', reflect: '🔁' };
 GameRenderer.DIR_ARROWS = { up: '↑', down: '↓', left: '←', right: '→' };
 

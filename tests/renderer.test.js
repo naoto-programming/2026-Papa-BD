@@ -32,3 +32,8 @@ test('fitLabel keeps prefix-sharing names distinct even on a tiny cell', () => {
   const b = GameRenderer.fitLabel('プレイヤー2', 36, measure, 20, 9).text;
   assert.notEqual(a, b);
 });
+
+test('pointsText shows the stars gained', () => {
+  assert.equal(GameRenderer.pointsText(1), '+1⭐');
+  assert.equal(GameRenderer.pointsText(2), '+2⭐');
+});
