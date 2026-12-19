@@ -85,3 +85,64 @@ test('computeAutoMoves never plans a move off the board', () => {
     }
   }
 });
+
+// ==================== Task 3: 弾の判定と結果データ ====================
+test('head-on shots cancel at even distance', () => {
+  const g = makeGame([{ pos: { x: 0, y: 3 } }, { pos: { x: 4, y: 3 } }]);
+  const r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' }, p1: { type: 'shoot', direction: 'left' } }));
+  assert.equal(r.hits.length, 0);
+  assert.deepEqual(r.clashes.map(c => [c.x, c.y]), [[2, 3]]);
+  assert.ok(r.bulletTrails.every(t => t.end === 'clash'));
+});
+
+test('head-on shots cancel at odd distance and when adjacent', () => {
+  for (const [bx, mid] of [[3, 1.5], [1, 0.5]]) {
+    const g = makeGame([{ pos: { x: 0, y: 3 } }, { pos: { x: bx, y: 3 } }]);
+    const r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' }, p1: { type: 'shoot', direction: 'left' } }));
+    assert.equal(r.hits.length, 0, `distance ${bx}`);
+    assert.deepEqual(r.clashes.map(c => [c.x, c.y]), [[mid, 3]]);
+  }
+});
+
+test('two shooters hitting the same target on the same step both score', () => {
+  const g = makeGame([{ pos: { x: 0, y: 3 } }, { pos: { x: 3, y: 3 } }, { pos: { x: 3, y: 0 } }]);
+  const r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' }, p2: { type: 'shoot', direction: 'down' }, p1: { type: 'charge' } }));
+  assert.deepEqual(r.hits.map(h => [h.kind, h.shooterId, h.targetId, h.step]).sort(), [['hit','p0','p1',3], ['hit','p2','p1',3]]);
+  assert.equal(g.players.get('p0').score, 1);
+  assert.equal(g.players.get('p2').score, 1);
+  assert.equal(g.players.get('p1').hitCount, 2);
+});
+
+test('guard blocks every incoming bullet', () => {
+  const g = makeGame([{ pos: { x: 0, y: 3 } }, { pos: { x: 3, y: 3 } }, { pos: { x: 3, y: 0 } }]);
+  const r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' }, p2: { type: 'shoot', direction: 'down' }, p1: { type: 'guard' } }));
+  assert.deepEqual(r.hits.map(h => h.kind), ['blocked', 'blocked']);
+  assert.equal(g.players.get('p0').score + g.players.get('p2').score, 0);
+  assert.equal(g.players.get('p1').mp, 2);
+});
+
+test('reflect sends the bullet back and the reflector scores', () => {
+  const g = makeGame([{ pos: { x: 0, y: 3 } }, { pos: { x: 3, y: 3 }, mp: 3, st: 3 }]);
+  const r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' }, p1: { type: 'reflect' } }));
+  assert.deepEqual(r.hits.map(h => [h.kind, h.targetId, h.shooterId, h.byReflection]),
+    [['reflect','p1','p0',false], ['hit','p0','p1',true]]);
+  assert.equal(g.players.get('p1').score, 1);
+  assert.equal(g.players.get('p0').hitCount, 1);
+  assert.equal(r.bulletTrails[0].isReflected, true);
+});
+
+test('a bullet with no target ends at the last cell on the board', () => {
+  const g = makeGame([{ pos: { x: 1, y: 3 } }, { pos: { x: 5, y: 5 } }]);
+  const r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'left' } }));
+  assert.deepEqual(r.bulletTrails[0].path, [{ x: 1, y: 3 }, { x: 0, y: 3 }]);
+  assert.equal(r.bulletTrails[0].end, 'out');
+});
+
+test('missing or unaffordable actions become charge', () => {
+  const g = makeGame([{ pos: { x: 0, y: 0 }, mp: 2 }, { pos: { x: 6, y: 6 } }]);
+  const r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' } }));
+  assert.equal(r.actions.get('p0').type, 'charge');
+  assert.equal(r.actions.get('p1').type, 'charge');
+  assert.equal(g.players.get('p0').mp, 5);
+  assert.equal(g.currentTurn, 1);
+});

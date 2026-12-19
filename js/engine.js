@@ -26,14 +26,16 @@ class TurnResolver {
     this.mapSize = mapSize;
   }
   // 行動の解決（移動は含まない。移動は GameManager.applyMoves で1回だけ行う）
+  // actions は GameManager.normalizeAction を通した全員分の行動
   resolve(turn, actions) {
-    const result = { turn, actions: new Map(actions), movements: new Map(), bulletTrails: [], hits: [], guards: [], reflects: [], charges: [], mpChanges: new Map(), staminaChanges: new Map() };
+    const result = { turn, actions: new Map(actions), bulletTrails: [], hits: [], clashes: [], guards: [], reflects: [], charges: [], mpChanges: new Map(), staminaChanges: new Map() };
     this.resolveDefenses(actions, result);
-    const bullets = this.resolveShooting(actions, result);
-    this.resolveBulletMovement(bullets, result);
+    const bullets = this.resolveShooting(actions, result, turn);
+    this.resolveBulletMovement(bullets, actions, result);
     this.resolveCharges(actions, result);
     return result;
   }
+  addChange(map, id, delta) { map.set(id, (map.get(id) || 0) + delta); }
   // 全員の移動を同時に適用する。行き先が重なった人は、重ならなくなるまで元の位置に戻す。
   // 戻すのは「動こうとした人」だけなので、必ず終わり、全員が別のマスに収まる。
   resolveAutoMoves(moves) {
@@ -77,104 +79,111 @@ class TurnResolver {
   resolveDefenses(actions, result) {
     for (const [id, p] of this.players) {
       const a = actions.get(id);
-      if (a?.type === 'guard' && p.mp >= 1) { p.mp -= 1; result.mpChanges.set(id, -1); result.guards.push(id); }
-      else if (a?.type === 'reflect' && p.mp >= 3 && p.stamina >= 3) { p.mp -= 3; p.stamina -= 3; result.mpChanges.set(id, -3); result.staminaChanges.set(id, -3); result.reflects.push(id); }
+      if (a?.type === 'guard') {
+        p.mp -= ACTION_COSTS.guard.mp; this.addChange(result.mpChanges, id, -ACTION_COSTS.guard.mp); result.guards.push(id);
+      } else if (a?.type === 'reflect') {
+        p.mp -= ACTION_COSTS.reflect.mp; p.stamina -= ACTION_COSTS.reflect.st;
+        this.addChange(result.mpChanges, id, -ACTION_COSTS.reflect.mp); this.addChange(result.staminaChanges, id, -ACTION_COSTS.reflect.st);
+        result.reflects.push(id);
+      }
     }
   }
-  resolveShooting(actions, result) {
+  resolveShooting(actions, result, turn) {
     const bullets = [];
     for (const [id, p] of this.players) {
       const a = actions.get(id);
-      if (a?.type === 'shoot' && a.direction && p.mp >= 3) {
-        p.mp -= 3; p.shotCount++;
-        result.mpChanges.set(id, (result.mpChanges.get(id) || 0) - 3);
-        bullets.push({ ownerId: id, pos: { ...p.pos }, direction: a.direction, isReflected: false, originalShooterId: id, bulletId: Math.random().toString(36).substring(2, 10) }); // bulletIdを追加
-      }
+      if (a?.type !== 'shoot') continue;
+      p.mp -= ACTION_COSTS.shoot.mp; p.shotCount++;
+      this.addChange(result.mpChanges, id, -ACTION_COSTS.shoot.mp);
+      bullets.push({ bulletId: `${id}_t${turn}`, ownerId: id, pos: { ...p.pos }, prev: null, direction: a.direction, isReflected: false, path: [{ ...p.pos }] });
     }
     return bullets;
   }
-  resolveBulletMovement(bullets, result) {
-    const active = [...bullets];
-    const states = new Map();
-    for (const b of active) states.set(b.bulletId, [{ ...b.pos }]); // bulletIdで管理
+  // 弾を1マスずつ進める。各ステップの判定順:
+  // 1. 盤外  2. すれ違い（相殺）  3. プレイヤーのいないマスでの衝突（相殺）  4. プレイヤーのいるマス（命中/ガード/リフレクト）
+  resolveBulletMovement(bullets, actions, result) {
+    const same = (a, b) => a.x === b.x && a.y === b.y;
+    const playerAt = (pos) => { for (const p of this.players.values()) if (same(p.pos, pos)) return p; return null; };
+    const finish = (b, end) => result.bulletTrails.push({ bulletId: b.bulletId, ownerId: b.ownerId, path: b.path, isReflected: b.isReflected, end });
+    let active = [...bullets];
+    let step = 0;
     while (active.length > 0) {
+      step++;
       for (const b of active) {
         const v = DIR_VEC[b.direction];
+        b.prev = b.pos;
         b.pos = { x: b.pos.x + v.x, y: b.pos.y + v.y };
-        states.get(b.bulletId).push({ ...b.pos });
+        b.path.push({ ...b.pos });
       }
-      this.resolveBulletCollisions(active);
-      this.resolvePlayerHits(active, result);
-      for (let i = active.length - 1; i >= 0; i--) {
-        if (this.outOfBounds(active[i].pos)) {
-          const trail = states.get(active[i].bulletId); trail.pop();
-          result.bulletTrails.push({ ownerId: active[i].ownerId, path: trail, isReflected: active[i].isReflected, cancelled: false, bulletId: active[i].bulletId }); // bulletIdをtrailにも追加
-          active.splice(i, 1);
+      const done = new Set();
+      // 1. 盤外
+      for (const b of active) {
+        if (this.outOfBounds(b.pos)) { b.path.pop(); finish(b, 'out'); done.add(b); }
+      }
+      // 2. すれ違い
+      for (let i = 0; i < active.length; i++) {
+        for (let j = i + 1; j < active.length; j++) {
+          const a = active[i], c = active[j];
+          if (done.has(a) || done.has(c)) continue;
+          if (same(a.pos, c.prev) && same(c.pos, a.prev)) {
+            const mid = { x: (a.prev.x + a.pos.x) / 2, y: (a.prev.y + a.pos.y) / 2 };
+            a.path[a.path.length - 1] = { ...mid };
+            c.path[c.path.length - 1] = { ...mid };
+            finish(a, 'clash'); finish(c, 'clash'); done.add(a); done.add(c);
+            result.clashes.push({ ...mid, step });
+          }
         }
       }
-    }
-  }
-  resolveBulletCollisions(bullets) {
-    const posToB = new Map();
-    for (const b of bullets) {
-      const k = `${b.pos.x},${b.pos.y}`;
-      if (!posToB.has(k)) posToB.set(k, []);
-      posToB.get(k).push(b);
-    }
-    for (const [k, colliding] of posToB) {
-      if (colliding.length >= 2) {
-        for (const b of colliding) { const idx = bullets.indexOf(b); if (idx >= 0) bullets.splice(idx, 1); }
+      // 3. プレイヤーのいないマスでの衝突
+      const byCell = new Map();
+      for (const b of active) {
+        if (done.has(b)) continue;
+        const k = `${b.pos.x},${b.pos.y}`;
+        if (!byCell.has(k)) byCell.set(k, []);
+        byCell.get(k).push(b);
       }
-    }
-  }
-  resolvePlayerHits(bullets, result) {
-    const toRemove = [];
-    for (const [id, p] of this.players) {
-      if (!p.isAlive) continue;
-      const hitBullets = bullets.filter(b => b.pos.x === p.pos.x && b.pos.y === p.pos.y && (b.ownerId !== id || b.isReflected));
-      for (const b of hitBullets) {
-        const a = result.actions.get(id); // プレイヤーのアクションを取得
-
+      for (const list of byCell.values()) {
+        if (list.length < 2 || playerAt(list[0].pos)) continue;
+        for (const b of list) { finish(b, 'clash'); done.add(b); }
+        result.clashes.push({ ...list[0].pos, step });
+      }
+      // 4. プレイヤーのいるマス
+      for (const b of active) {
+        if (done.has(b)) continue;
+        const p = playerAt(b.pos);
+        if (!p || (b.ownerId === p.id && !b.isReflected)) continue;
+        const a = actions.get(p.id);
+        const record = (kind, byReflection) => result.hits.push({ kind, targetId: p.id, shooterId: b.ownerId, byReflection, bulletId: b.bulletId, step });
         if (b.isReflected) {
-          // 反射された弾は常に命中し、ガードやリフレクトはできない
-          p.hitCount++;
-          const s = this.players.get(b.ownerId);
-          if (s) s.score++;
-          result.hits.push({ targetId: id, shooterId: b.ownerId, isReflected: true, reflectedBy: b.reflectedBy, blocked: false, bulletId: b.bulletId });
-          toRemove.push(b);
+          this.scoreHit(p, b); record('hit', true); finish(b, 'hit'); done.add(b);
         } else if (a?.type === 'guard') {
-          // ガードアクションの場合 (非反射弾のみ)
-          result.hits.push({ targetId: id, shooterId: b.ownerId, isReflected: false, blocked: true, bulletId: b.bulletId });
-          toRemove.push(b);
-        } else if (a?.type === 'reflect' && b.originalShooterId !== id && !b.isReflected) {
-          // リフレクトアクションの場合 (非反射弾のみ、かつ元の射手ではない)
+          record('blocked', false); finish(b, 'blocked'); done.add(b);
+        } else if (a?.type === 'reflect') {
+          record('reflect', false);
           b.direction = this.revDir(b.direction);
-          b.isReflected = true; // 反射済みとしてマーク
-          b.reflectedBy = id;
-          b.ownerId = id; // 反射したプレイヤーが新しい所有者になる
-          result.hits.push({ targetId: id, shooterId: b.originalShooterId, isReflected: true, reflectedBy: id, blocked: false, bulletId: b.bulletId });
+          b.isReflected = true;
+          b.ownerId = p.id;
         } else {
-          // それ以外の場合（通常の命中）
-          p.hitCount++;
-          const s = this.players.get(b.ownerId);
-          if (s) s.score++;
-          result.hits.push({ targetId: id, shooterId: b.ownerId, isReflected: false, reflectedBy: b.reflectedBy, blocked: false, bulletId: b.bulletId });
-          toRemove.push(b);
+          this.scoreHit(p, b); record('hit', false); finish(b, 'hit'); done.add(b);
         }
       }
+      active = active.filter(b => !done.has(b));
     }
-    for (const b of toRemove) { const idx = bullets.indexOf(b); if (idx >= 0) bullets.splice(idx, 1); }
+  }
+  scoreHit(target, bullet) {
+    target.hitCount++;
+    const shooter = this.players.get(bullet.ownerId);
+    if (shooter) shooter.score++;
   }
   resolveCharges(actions, result) {
     for (const [id, p] of this.players) {
       const a = actions.get(id);
-      if (!a || a.type === 'charge') {
-        p.mp = Math.min(p.mp + 3, 10);
-        p.stamina = Math.min(p.stamina + 1, 10);
-        result.mpChanges.set(id, (result.mpChanges.get(id) || 0) + 3);
-        result.staminaChanges.set(id, (result.staminaChanges.get(id) || 0) + 1);
-        result.charges.push(id); // チャージしたプレイヤーを記録
-      }
+      if (a && a.type !== 'charge') continue;
+      p.mp = Math.min(p.mp + 3, 10);
+      p.stamina = Math.min(p.stamina + 1, 10);
+      this.addChange(result.mpChanges, id, 3);
+      this.addChange(result.staminaChanges, id, 1);
+      result.charges.push(id);
     }
   }
   revDir(d) { const r = { up: 'down', down: 'up', left: 'right', right: 'left' }; return r[d]; }
@@ -215,8 +224,18 @@ class GameManager {
     return new TurnResolver(this.players, this.mapSize).resolveAutoMoves(moves);
   }
   // 行動を解決する（移動はしない）。
+  // 行動がない・MP/ST が足りない・射撃に方向がない場合はチャージにする
+  normalizeAction(playerId, action) {
+    const p = this.players.get(playerId);
+    const cost = action && ACTION_COSTS[action.type];
+    if (!p || !cost || p.mp < cost.mp || p.stamina < cost.st) return { type: 'charge' };
+    if (action.type === 'shoot') return DIRECTIONS.includes(action.direction) ? { type: 'shoot', direction: action.direction } : { type: 'charge' };
+    return { type: action.type };
+  }
   resolveTurn(actions) {
-    const result = new TurnResolver(this.players, this.mapSize).resolve(this.currentTurn, actions);
+    const normalized = new Map();
+    for (const id of this.players.keys()) normalized.set(id, this.normalizeAction(id, actions.get(id)));
+    const result = new TurnResolver(this.players, this.mapSize).resolve(this.currentTurn, normalized);
     this.currentTurn++;
     this.turnResults.push(result);
     return result;
