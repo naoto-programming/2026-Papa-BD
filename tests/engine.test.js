@@ -146,3 +146,51 @@ test('missing or unaffordable actions become charge', () => {
   assert.equal(g.players.get('p0').mp, 5);
   assert.equal(g.currentTurn, 1);
 });
+
+// ==================== Task 4: 一直線判定・CPU・順位 ====================
+const { SeededRandom } = E;
+const aligned4 = () => makeGame([
+  { pos: { x: 3, y: 3 } }, { pos: { x: 3, y: 0 } }, { pos: { x: 3, y: 1 } }, { pos: { x: 6, y: 3 } }, { pos: { x: 0, y: 6 } }]);
+
+test('getAlignedOpponents returns the first player in each direction', () => {
+  assert.deepEqual(aligned4().getAlignedOpponents('p0'), [{ id: 'p2', dir: 'up', dist: 2 }, { id: 'p3', dir: 'right', dist: 3 }]);
+});
+
+test('needsChoice: only when aligned and MP >= 1', () => {
+  const g = aligned4();
+  assert.equal(g.needsChoice('p0'), true);
+  assert.equal(g.needsChoice('p4'), false);
+  g.players.get('p0').mp = 0;
+  assert.equal(g.needsChoice('p0'), false);
+});
+
+test('CPU charges when no one is aligned', () => {
+  const g = aligned4();
+  for (let s = 0; s < 100; s++) assert.equal(g.getCPUAction('p4', new SeededRandom('c' + s)).type, 'charge');
+});
+
+test('CPU only shoots toward an aligned opponent and never picks an unaffordable action', () => {
+  for (const diff of ['easy', 'normal', 'hard']) {
+    const g = aligned4(); g.cpuDifficulty = diff;
+    for (let s = 0; s < 200; s++) {
+      for (const [mp, st] of [[3, 5], [1, 0], [10, 10]]) {
+        Object.assign(g.players.get('p0'), { mp, stamina: st });
+        const a = g.getCPUAction('p0', new SeededRandom(`${diff}${s}${mp}`));
+        if (a.type === 'shoot') assert.ok(['up', 'right'].includes(a.direction));
+        assert.equal(g.normalizeAction('p0', a).type, a.type);
+      }
+    }
+  }
+});
+
+test('hard CPU does not defend when no aligned opponent can shoot', () => {
+  const g = aligned4(); g.cpuDifficulty = 'hard';
+  g.players.get('p2').mp = 2; g.players.get('p3').mp = 0; g.players.get('p0').mp = 10;
+  for (let s = 0; s < 200; s++) assert.ok(!['guard', 'reflect'].includes(g.getCPUAction('p0', new SeededRandom('h' + s)).type));
+});
+
+test('getRankings gives equal ranks to equal scores', () => {
+  const g = makeGame([{ pos: { x: 0, y: 0 } }, { pos: { x: 1, y: 1 } }, { pos: { x: 2, y: 2 } }, { pos: { x: 3, y: 3 } }]);
+  [3, 1, 3, 0].forEach((sc, i) => { g.players.get(`p${i}`).score = sc; });
+  assert.deepEqual(g.getRankings().map(r => [r.player.id, r.rank]), [['p0', 1], ['p2', 1], ['p1', 3], ['p3', 4]]);
+});

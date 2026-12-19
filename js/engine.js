@@ -2,6 +2,12 @@ const PLAYER_COLORS = ['#ff4757','#2ed573','#ffa502','#70a1ff','#ff6b81','#1dd1a
 const DIRECTIONS = ['up','down','left','right'];
 const DIR_VEC = {up:{x:0,y:-1},down:{x:0,y:1},left:{x:-1,y:0},right:{x:1,y:0}};
 const ACTION_COSTS = { charge: { mp: 0, st: 0 }, shoot: { mp: 3, st: 0 }, guard: { mp: 1, st: 0 }, reflect: { mp: 3, st: 3 } };
+// CPU が一直線上に相手がいるときに行動を選ぶ重み（強さ別）
+const CPU_WEIGHTS = {
+  easy:   { charge: 0.40, shoot: 0.30, guard: 0.20, reflect: 0.10 },
+  normal: { charge: 0.25, shoot: 0.40, guard: 0.20, reflect: 0.15 },
+  hard:   { charge: 0.20, shoot: 0.45, guard: 0.20, reflect: 0.15 },
+};
 
 // ==================== シード付き乱数 ====================
 class SeededRandom {
@@ -240,7 +246,35 @@ class GameManager {
     this.turnResults.push(result);
     return result;
   }
-  getRankings() { return Array.from(this.players.values()).sort((a, b) => b.score - a.score); }
+  // 点数の高い順。同じ点数は同じ順位（1,1,3…）。同じ点数の中は席順（sort は安定）。
+  getRankings() {
+    const sorted = Array.from(this.players.values()).sort((a, b) => b.score - a.score);
+    return sorted.map(player => ({ player, rank: 1 + sorted.filter(p => p.score > player.score).length }));
+  }
+  // 上下左右それぞれで、弾が最初に当たる相手を1人ずつ返す（DIRECTIONS の順）
+  getAlignedOpponents(playerId) {
+    const me = this.players.get(playerId);
+    const result = [];
+    for (const dir of DIRECTIONS) {
+      const v = DIR_VEC[dir];
+      let best = null;
+      for (const [id, p] of this.players) {
+        if (id === playerId) continue;
+        const dx = p.pos.x - me.pos.x, dy = p.pos.y - me.pos.y;
+        let dist;
+        if (v.x !== 0 && dy === 0 && Math.sign(dx) === v.x) dist = Math.abs(dx);
+        else if (v.y !== 0 && dx === 0 && Math.sign(dy) === v.y) dist = Math.abs(dy);
+        else continue;
+        if (!best || dist < best.dist) best = { id, dir, dist };
+      }
+      if (best) result.push(best);
+    }
+    return result;
+  }
+  // 端末を渡して選んでもらう必要があるか（一直線上に相手がいて、MP が 1 以上）
+  needsChoice(playerId) {
+    return this.players.get(playerId).mp >= 1 && this.getAlignedOpponents(playerId).length > 0;
+  }
   // 2マス先が盤外なら1マスにする
   fitDist(pos, dir, dist) {
     const v = DIR_VEC[dir];
@@ -332,34 +366,23 @@ class GameManager {
     return moves;
   }
 
-  getCPUAction(playerId) {
-    const player = this.players.get(playerId);
-    const rng = new SeededRandom(Date.now().toString() + playerId + this.currentTurn);
-    const dirs = [...DIRECTIONS];
-    const weights = { easy: { charge: 0.35, shoot: 0.2, guard: 0.25, reflect: 0.2 }, normal: { charge: 0.2, shoot: 0.35, guard: 0.25, reflect: 0.2 }, hard: { charge: 0.1, shoot: 0.45, guard: 0.2, reflect: 0.25 } };
-    const w = weights[this.cpuDifficulty] || weights.normal;
-    const enemies = [];
-    for (const [id, p] of this.players) {
-      if (id !== playerId && p.isAlive) { // 生存しているプレイヤーのみをターゲットにする
-        const dist = Math.abs(p.pos.x - player.pos.x) + Math.abs(p.pos.y - player.pos.y);
-        enemies.push({ id, pos: p.pos, dist, dir: this.getDirTo(player.pos, p.pos) });
-      }
+  getCPUAction(playerId, rng = new SeededRandom(Date.now() + playerId + this.currentTurn)) {
+    const me = this.players.get(playerId);
+    const aligned = this.getAlignedOpponents(playerId);
+    if (aligned.length === 0 || me.mp === 0) return { type: 'charge' };
+    const weights = { ...(CPU_WEIGHTS[this.cpuDifficulty] || CPU_WEIGHTS.normal) };
+    // むずかしい: 一直線上の相手が誰も撃てない（MP 3 未満）なら守らない
+    if (this.cpuDifficulty === 'hard' && !aligned.some(o => this.players.get(o.id).mp >= ACTION_COSTS.shoot.mp)) {
+      weights.guard = 0;
+      weights.reflect = 0;
     }
-    enemies.sort((a, b) => a.dist - b.dist);
-    const nearest = enemies[0];
-    const choices = [];
-    if (player.mp < 3 || rng.next() < w.charge) choices.push({ type: 'charge' });
-    if (player.mp >= 3) {
-      const shootDir = nearest && rng.next() < 0.7 ? nearest.dir : rng.pick(dirs);
-      choices.push({ type: 'shoot', direction: shootDir });
-    }
-    if (player.mp >= 1 && rng.next() < w.guard) choices.push({ type: 'guard' });
-    if (player.mp >= 3 && player.stamina >= 3 && rng.next() < w.reflect) choices.push({ type: 'reflect' });
-    return rng.pick(choices);
-  }
-  getDirTo(from, to) {
-    const dx = to.x - from.x, dy = to.y - from.y;
-    return Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up');
+    const options = Object.keys(weights).filter(t => weights[t] > 0 && me.mp >= ACTION_COSTS[t].mp && me.stamina >= ACTION_COSTS[t].st);
+    const total = options.reduce((sum, t) => sum + weights[t], 0);
+    let r = rng.next() * total;
+    let type = options[options.length - 1];
+    for (const t of options) { r -= weights[t]; if (r < 0) { type = t; break; } }
+    if (type === 'shoot') return { type, direction: rng.pick(aligned).dir };
+    return { type };
   }
 }
 
