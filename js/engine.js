@@ -21,73 +21,58 @@ class SeededRandom {
 
 // ==================== ターン解決エンジン ====================
 class TurnResolver {
-  constructor(players, mapSize, seed) {
-    this.rng = new SeededRandom(seed);
+  constructor(players, mapSize) {
     this.players = players;
     this.mapSize = mapSize;
   }
-  resolve(turn, autoMoves, actions) {
-    const result = { turn, autoMoves: new Map(autoMoves), actions: new Map(actions), movements: new Map(), bulletTrails: [], hits: [], guards: [], reflects: [], charges: [], mpChanges: new Map(), staminaChanges: new Map() };
-    this.resolveAutoMoves(autoMoves, result);
+  // 行動の解決（移動は含まない。移動は GameManager.applyMoves で1回だけ行う）
+  resolve(turn, actions) {
+    const result = { turn, actions: new Map(actions), movements: new Map(), bulletTrails: [], hits: [], guards: [], reflects: [], charges: [], mpChanges: new Map(), staminaChanges: new Map() };
     this.resolveDefenses(actions, result);
     const bullets = this.resolveShooting(actions, result);
     this.resolveBulletMovement(bullets, result);
     this.resolveCharges(actions, result);
     return result;
   }
-  resolveAutoMoves(autoMoves, result) {
-    const planned = new Map(); // プレイヤーID -> 意図した移動先
-    const currentPositions = new Map(); // プレイヤーID -> 現在位置
+  // 全員の移動を同時に適用する。行き先が重なった人は、重ならなくなるまで元の位置に戻す。
+  // 戻すのは「動こうとした人」だけなので、必ず終わり、全員が別のマスに収まる。
+  resolveAutoMoves(moves) {
+    const current = new Map();
+    const final = new Map();
     for (const [id, p] of this.players) {
-      currentPositions.set(id, { ...p.pos }); // 現在位置を保存
-      const move = autoMoves.get(id);
+      current.set(id, { ...p.pos });
+      const move = moves.get(id);
+      let target = { ...p.pos };
       if (move) {
-        const dir = typeof move === 'string' ? move : move.dir;
-        const dist = typeof move === 'string' ? 1 : move.dist;
-        const v = DIR_VEC[dir];
-        const np = { x: p.pos.x + v.x * dist, y: p.pos.y + v.y * dist };
-        if (this.inBounds(np)) {
-          planned.set(id, np);
-        } else {
-          // 範囲外なら移動なし
-          planned.set(id, { ...p.pos });
+        const v = DIR_VEC[move.dir];
+        const np = { x: p.pos.x + v.x * move.dist, y: p.pos.y + v.y * move.dist };
+        if (this.inBounds(np)) target = np;
+      }
+      final.set(id, target);
+    }
+    const same = (a, b) => a.x === b.x && a.y === b.y;
+    let changed = true;
+    while (changed) {
+      changed = false;
+      const byCell = new Map();
+      for (const [id, pos] of final) {
+        const k = `${pos.x},${pos.y}`;
+        if (!byCell.has(k)) byCell.set(k, []);
+        byCell.get(k).push(id);
+      }
+      for (const ids of byCell.values()) {
+        if (ids.length < 2) continue;
+        for (const id of ids) {
+          if (!same(final.get(id), current.get(id))) { final.set(id, current.get(id)); changed = true; }
         }
-      } else {
-        // 移動指示がない場合も現在位置に留まる
-        planned.set(id, { ...p.pos });
       }
     }
-
-    // 衝突解決
-    const finalPositions = new Map(); // プレイヤーID -> 最終的な位置
-    const occupiedCells = new Set(); // 占有されたセルのキー (x,y)
-
-    // プレイヤーIDの昇順で処理することで決定論的にする
-    const sortedPlayerIds = Array.from(this.players.keys()).sort();
-
-    for (const id of sortedPlayerIds) {
-      const intendedPos = planned.get(id);
-      const currentPos = currentPositions.get(id);
-      const intendedPosKey = `${intendedPos.x},${intendedPos.y}`;
-
-      if (!occupiedCells.has(intendedPosKey)) {
-        // 意図した移動先が空いている場合
-        finalPositions.set(id, intendedPos);
-        occupiedCells.add(intendedPosKey);
-        if (currentPos.x !== intendedPos.x || currentPos.y !== intendedPos.y) {
-          result.movements.set(id, intendedPos);
-        }
-      } else {
-        // 意図した移動先が既に占有されている場合、移動をキャンセルし現在位置に留まる
-        finalPositions.set(id, currentPos);
-        occupiedCells.add(`${currentPos.x},${currentPos.y}`); // 現在位置も占有済みとしてマーク
-      }
-    }
-
-    // プレイヤーの位置を更新
-    for (const [id, pos] of finalPositions) {
+    const movements = new Map();
+    for (const [id, pos] of final) {
+      if (!same(pos, current.get(id))) movements.set(id, pos);
       this.players.get(id).pos = pos;
     }
+    return movements;
   }
   resolveDefenses(actions, result) {
     for (const [id, p] of this.players) {
@@ -204,64 +189,44 @@ class GameManager {
     this.mapSize = 7;
     this.currentTurn = 0;
     this.maxTurns = 15;
-    this.isPlaying = false;
     this.turnResults = [];
-    this.humanPlayers = new Set();
-    this.localPlayerId = 'p0';
     this.cpuDifficulty = 'normal';
-    this.isP2P = false;
-    this.isHost = false;
-    this.p2p = null;
-    this.turnTime = 10;
-    this.roomData = null;
     this.seed = null;
-    this.lastAlignedTarget = new Map();
   }
-  setupGame(playerNames, mapSize, diff = 'normal', humanIds = ['p0'], p2p = null, turnTime = 10) {
+  // playerDefs: [{ name, isCPU }]、options: { difficulty, maxTurns, seed }
+  setupGame(playerDefs, mapSize, options = {}) {
     this.mapSize = mapSize;
     this.players.clear();
     this.currentTurn = 0;
     this.turnResults = [];
-    this.cpuDifficulty = diff;
-    this.humanPlayers = new Set(humanIds);
-    this.localPlayerId = humanIds[0];
-    this.p2p = p2p;
-    this.isP2P = !!p2p;
-    this.isHost = p2p ? p2p.isHost : false;
-    this.turnTime = turnTime;
-    // シードをホストが生成してゲーム全体で共有する
-    this.seed = Date.now().toString();
-    this.lastAlignedTarget = new Map();
-    const positions = [];
-    for (let y = 0; y < mapSize; y++) for (let x = 0; x < mapSize; x++) positions.push({ x, y });
-    const rng = new SeededRandom(Date.now().toString());
-    const shuffled = rng.shuffle(positions);
-    for (let i = 0; i < playerNames.length; i++) {
+    this.cpuDifficulty = options.difficulty || 'normal';
+    this.maxTurns = options.maxTurns || 15;
+    this.seed = options.seed || Date.now().toString();
+    const cells = [];
+    for (let y = 0; y < mapSize; y++) for (let x = 0; x < mapSize; x++) cells.push({ x, y });
+    const shuffled = new SeededRandom(this.seed + '_pos').shuffle(cells);
+    playerDefs.forEach((def, i) => {
       const id = `p${i}`;
-      this.players.set(id, { id, name: playerNames[i], pos: shuffled[i], mp: 3, stamina: 5, score: 0, isAlive: true, hitCount: 0, shotCount: 0 });
-    }
+      this.players.set(id, { id, name: def.name, isCPU: !!def.isCPU, pos: shuffled[i], mp: 3, stamina: 5, score: 0, isAlive: true, hitCount: 0, shotCount: 0 });
+    });
   }
-  resolveTurn(autoMoves, actions, seed) {
-    const resolver = new TurnResolver(this.players, this.mapSize, seed);
-    const result = resolver.resolve(this.currentTurn, autoMoves, actions);
+  // 移動を1回だけ適用する。実際に動いた人の移動先を返す。
+  applyMoves(moves) {
+    return new TurnResolver(this.players, this.mapSize).resolveAutoMoves(moves);
+  }
+  // 行動を解決する（移動はしない）。
+  resolveTurn(actions) {
+    const result = new TurnResolver(this.players, this.mapSize).resolve(this.currentTurn, actions);
     this.currentTurn++;
-    this.turnResults.push(result); // 結果を保存
+    this.turnResults.push(result);
     return result;
   }
   getRankings() { return Array.from(this.players.values()).sort((a, b) => b.score - a.score); }
-  getAutoMove(playerId) {
-    // 互換性用の簡易実装（推奨は computeAutoMoves を使用）
-    const rng = new SeededRandom((this.seed || '') + '_' + this.currentTurn + '_' + playerId + '_move');
-    const player = this.players.get(playerId);
-    if (!player) return { dir: rng.pick(DIRECTIONS), dist: 1 };
-    const valid = DIRECTIONS.filter(dir => {
-      const v = DIR_VEC[dir];
-      const np = { x: player.pos.x + v.x, y: player.pos.y + v.y };
-      return np.x >= 0 && np.x < this.mapSize && np.y >= 0 && np.y < this.mapSize;
-    });
-    const dir = valid.length ? rng.pick(valid) : rng.pick(DIRECTIONS);
-    const dist = rng.next() < 0.5 ? 1 : 2;
-    return { dir, dist };
+  // 2マス先が盤外なら1マスにする
+  fitDist(pos, dir, dist) {
+    const v = DIR_VEC[dir];
+    const x = pos.x + v.x * dist, y = pos.y + v.y * dist;
+    return (dist === 2 && (x < 0 || x >= this.mapSize || y < 0 || y >= this.mapSize)) ? 1 : dist;
   }
 
   computeAutoMoves() {
@@ -283,7 +248,6 @@ class GameManager {
       const validDirs = DIRECTIONS.filter(dir => {
         const v = DIR_VEC[dir];
         const np1 = { x: player.pos.x + v.x, y: player.pos.y + v.y };
-        const np2 = { x: player.pos.x + v.x * 2, y: player.pos.y + v.y * 2 };
         return np1.x >= 0 && np1.x < this.mapSize && np1.y >= 0 && np1.y < this.mapSize;
       });
 
@@ -298,7 +262,7 @@ class GameManager {
           for (let i = 0; i < Math.max(1, Math.round(w * 10)); i++) weighted.push(dir);
         }
         const pick = rng.pick(weighted.length ? weighted : validDirs);
-        moves.set(id, { dir: pick, dist: moveDist });
+        moves.set(id, { dir: pick, dist: this.fitDist(player.pos, pick, moveDist) });
         dirCounts[pick]++;
         continue;
       }
@@ -318,7 +282,7 @@ class GameManager {
         // 対象がいない（単独）場合はランダム（1-2マス）
         const moveDist = rng.next() < 0.5 ? 1 : 2;
         const pick = rng.pick(validDirs);
-        moves.set(id, { dir: pick, dist: moveDist }); dirCounts[pick]++; continue;
+        moves.set(id, { dir: pick, dist: this.fitDist(player.pos, pick, moveDist) }); dirCounts[pick]++; continue;
       }
 
       // 目標に近づく方向の候補を選出
@@ -342,30 +306,13 @@ class GameManager {
       }
 
       const moveDist = rng.next() < 0.5 ? 1 : 2;
-      moves.set(id, { dir: pick, dist: moveDist });
+      moves.set(id, { dir: pick, dist: this.fitDist(player.pos, pick, moveDist) });
       dirCounts[pick]++;
     }
 
     return moves;
   }
 
-  updateLastAlignedTargets() {
-    // 現在のプレイヤー位置から、各プレイヤーがどの相手と一直線になっているかを記録
-    for (const [id, player] of this.players) {
-      let best = null;
-      let bestDist = Infinity;
-      for (const [oid, op] of this.players) {
-        if (oid === id) continue;
-        if (!op.isAlive) continue; // 生存しているプレイヤーのみをターゲットにする
-        if (op.pos.x === player.pos.x || op.pos.y === player.pos.y) {
-          const dist = Math.abs(op.pos.x - player.pos.x) + Math.abs(op.pos.y - player.pos.y);
-          if (dist < bestDist) { bestDist = dist; best = oid; }
-        }
-      }
-      if (best) this.lastAlignedTarget.set(id, best);
-      else this.lastAlignedTarget.delete(id);
-    }
-  }
   getCPUAction(playerId) {
     const player = this.players.get(playerId);
     const rng = new SeededRandom(Date.now().toString() + playerId + this.currentTurn);
