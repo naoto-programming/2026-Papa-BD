@@ -1,16 +1,20 @@
 // ==================== メインアプリケーション ====================
-// 1台の端末を順番に回して遊ぶ。ターンは async 関数で直列に進むので、
+// 1台の端末を順番に回して遊ぶパーティゲーム。ターンは async 関数で直列に進むので、
 // 1ターンが二重に処理されることはない。
 
 const MIN_PLAYERS = 2;
 const MAX_PLAYERS = 6;
-const COVER_GUARD_MS = 400; // 目隠し画面のボタンは表示直後のこの時間は反応しない（2度押し対策）
-const ACTION_LABELS = { charge: 'チャージ', shoot: '射撃', guard: 'ガード', reflect: 'リフレクト' };
-const DIR_LABELS = { up: '上', down: '下', left: '左', right: '右' };
+const COVER_GUARD_MS = 400; // 目隠し画面・ボーナス発表のボタンは表示直後のこの時間は反応しない（2度押し対策）
+const ACTION_LABELS = { charge: 'ためる', shoot: 'うつ', guard: 'まもる', reflect: 'はねかえす' };
+const ACTION_NOTES = { charge: 'たま +1', shoot: 'たま 1こ', guard: 'たま 0', reflect: 'たま 2こ' };
+const REASON_NOTES = { ammo: 'たまが たりない', tired: 'つづけては つかえない' };
+const DIR_LABELS = { up: 'うえ', down: 'した', left: 'ひだり', right: 'みぎ' };
+const DIR_ARROWS = { up: '↑', down: '↓', left: '←', right: '→' };
 const LOG_LIMIT = 200;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const playerColor = (id) => PLAYER_COLORS[parseInt(id.slice(1), 10) % PLAYER_COLORS.length];
+const ammoText = (n) => '●'.repeat(n) + '○'.repeat(Math.max(0, MAX_AMMO - n));
 function el(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -32,7 +36,9 @@ class GameApp {
     this.currentChoice = null;
     this.coverPromise = null;
     this.noticeTimer = null;
+    this.bannerTimer = null;
     this.historyTrap = false;
+    this.bonusStep = null;
     this.setupEventListeners();
     this.addPlayerRow('human');
     this.addPlayerRow('human');
@@ -47,8 +53,9 @@ class GameApp {
       document.getElementById('result-overlay').classList.add('hidden');
       document.getElementById('setup-overlay').classList.remove('hidden');
     });
+    document.getElementById('bonus-next-btn').addEventListener('click', () => { if (this.bonusStep) this.bonusStep(); });
     document.querySelectorAll('.action-btn').forEach((btn) => btn.addEventListener('click', () => this.onActionButton(btn.dataset.action)));
-    document.querySelectorAll('.dir-btn').forEach((btn) => btn.addEventListener('click', () => this.onDirButton(btn.dataset.dir)));
+    document.getElementById('target-cancel').addEventListener('click', () => this.hideTargetPad());
     window.addEventListener('resize', () => this.renderer.resize());
     if (typeof ResizeObserver !== 'undefined') {
       new ResizeObserver(() => this.renderer.resize()).observe(document.getElementById('game-container'));
@@ -57,7 +64,7 @@ class GameApp {
     window.addEventListener('popstate', () => {
       this.historyTrap = false;
       if (!this.inGame) return;
-      if (confirm('対戦をやめて前のページに戻りますか？')) {
+      if (confirm('ゲームを やめて まえの ページに もどりますか？')) {
         this.inGame = false;
         history.back();
       } else {
@@ -91,7 +98,7 @@ class GameApp {
     typeBtn.addEventListener('click', () => { setType(typeBtn.dataset.type === 'cpu' ? 'human' : 'cpu'); this.refreshSetupControls(); });
     const remove = el('button', 'remove-player', '✕');
     remove.type = 'button';
-    remove.setAttribute('aria-label', 'このプレイヤーを削除');
+    remove.setAttribute('aria-label', 'このプレイヤーを けす');
     remove.addEventListener('click', () => {
       if (rows.children.length <= MIN_PLAYERS) return;
       row.remove();
@@ -123,9 +130,11 @@ class GameApp {
       return { name, isCPU };
     });
     const num = (id) => parseInt(document.getElementById(id).value, 10);
+    const sizeValue = document.getElementById('map-size').value;
+    const mapSize = sizeValue === 'auto' ? GameManager.mapSizeFor(defs.length) : parseInt(sizeValue, 10);
     return {
       defs,
-      settings: { mapSize: num('map-size'), maxTurns: num('max-turns'), timeLimit: num('time-limit'), difficulty: document.getElementById('cpu-difficulty').value },
+      settings: { mapSize, maxTurns: num('max-turns'), timeLimit: num('time-limit'), difficulty: document.getElementById('cpu-difficulty').value },
     };
   }
 
@@ -135,14 +144,16 @@ class GameApp {
     const { defs, settings } = setup;
     document.getElementById('setup-overlay').classList.add('hidden');
     document.getElementById('result-overlay').classList.add('hidden');
+    this.bonusStep = null;
     this.game.setupGame(defs, settings.mapSize, { difficulty: settings.difficulty, maxTurns: settings.maxTurns });
     this.timeLimit = settings.timeLimit;
     const timerEl = document.getElementById('timer');
     timerEl.classList.toggle('no-limit', this.timeLimit === 0);
     timerEl.textContent = this.timeLimit.toFixed(1);
     document.getElementById('log-panel').replaceChildren();
-    document.getElementById('chooser-name').textContent = '';
+    document.getElementById('spurt-badge').classList.add('hidden');
     document.getElementById('cover').classList.add('hidden');
+    this.clearChooser();
     this.renderer.focusId = null;
     this.renderer.resize();
     this.setActionsEnabled(false);
@@ -167,31 +178,43 @@ class GameApp {
     const n = g.currentTurn + 1;
     this.turnNumber = n;
     document.getElementById('turn-info').textContent = `ターン ${n} / ${g.maxTurns}`;
+    document.getElementById('spurt-badge').classList.toggle('hidden', !g.isLastSpurt());
     this.log(`--- ターン ${n} ---`, 'system');
-    this.showTurnBanner(n);
-    await sleep(400);
+    if (g.currentTurn === g.maxTurns - LAST_SPURT_TURNS) {
+      this.log('🔥 ラストスパート！ ⭐2ばい', 'system');
+      this.showBanner('🔥 ラストスパート！ ⭐2ばい', 'spurt', 1600);
+      await sleep(1700);
+    } else {
+      this.showBanner(`ターン ${n}`, '', 700);
+      await sleep(400);
+    }
 
-    // 移動（1回だけ）
-    this.setPhase('移動中', '#70a1ff');
+    // 移動（1回だけ）。通った ⭐ は動き終わってから拾う
+    this.setPhase('いどう中', '#70a1ff');
     const prev = new Map([...g.players].map(([id, p]) => [id, { ...p.pos }]));
-    const moves = g.computeAutoMoves();
-    g.applyMoves(moves);
-    await this.renderer.playMove(prev, moves);
+    g.applyMoves(g.computeAutoMoves());
+    await this.renderer.playMove(prev, this.actualMoves(prev));
+    const { pickups } = g.collectStars(prev);
+    if (pickups.length) {
+      for (const k of pickups) this.log(`⭐ ${g.players.get(k.id).name} が ほしを ひろった！ +${k.points}`, 'charge');
+      this.updatePlayerInfo();
+      await this.renderer.playPickups(pickups);
+    }
 
     // 選ぶ人・自動で決まる人を分ける
     const actions = new Map();
     const choosers = [];
     const unaligned = [];
-    const noMp = [];
+    const onlyCharge = [];
     for (const [id, p] of g.players) {
       if (p.isCPU) { actions.set(id, g.getCPUAction(id)); continue; }
       if (g.needsChoice(id)) { choosers.push(id); continue; }
       actions.set(id, { type: 'charge' });
-      (g.getAlignedOpponents(id).length === 0 ? unaligned : noMp).push(p.name);
+      (g.getAlignedOpponents(id).length === 0 ? unaligned : onlyCharge).push(p.name);
     }
     const notes = [];
-    if (unaligned.length) notes.push(`${unaligned.join('・')} は誰とも一直線にいないので自動チャージ`);
-    if (noMp.length) notes.push(`${noMp.join('・')} は MP がないので自動チャージ`);
+    if (unaligned.length) notes.push(`${unaligned.join('・')} は だれとも ならんでいないので じどうで ためる`);
+    if (onlyCharge.length) notes.push(`${onlyCharge.join('・')} は ためるしか できないので じどうで ためる`);
     if (notes.length) {
       this.showNotice(notes.join(' / '));
       notes.forEach((t) => this.log(t, 'charge'));
@@ -202,12 +225,12 @@ class GameApp {
       const next = i + 1 < choosers.length ? g.players.get(choosers[i + 1]) : null;
       actions.set(choosers[i], await this.askPlayer(choosers[i], next, i === 0));
     }
-    if (choosers.length) await this.coverPromise; // 「結果を見る」を待つ
+    if (choosers.length) await this.coverPromise; // 「けっかを 見る」を待つ
 
     // 公開と解決
     this.renderer.focusId = null;
-    document.getElementById('chooser-name').textContent = '';
-    this.setPhase('結果発表', '#ffa502');
+    this.clearChooser();
+    this.setPhase('けっか はっぴょう', '#ffa502');
     const result = g.resolveTurn(actions);
     for (const [id, a] of result.actions) this.log(`${g.players.get(id).name}: ${this.actionName(a)}`, 'move');
     await this.renderer.showReveal(result.actions);
@@ -216,15 +239,28 @@ class GameApp {
     this.updatePlayerInfo();
   }
 
-  // 1人分の選択。最初の人は「○○ の番」を出してから、2人目以降は前の人が出した目隠し画面を待ってから選ぶ。
+  // 実際に動いた駒だけの {dir, dist}（ぶつかって動けなかった駒には矢印を出さない）
+  actualMoves(prev) {
+    const moves = new Map();
+    for (const [id, p] of this.game.players) {
+      const a = prev.get(id);
+      const dx = p.pos.x - a.x, dy = p.pos.y - a.y;
+      if (dx === 0 && dy === 0) continue;
+      const dir = dx > 0 ? 'right' : dx < 0 ? 'left' : dy > 0 ? 'down' : 'up';
+      moves.set(id, { dir, dist: Math.abs(dx) + Math.abs(dy) });
+    }
+    return moves;
+  }
+
+  // 1人分の選択。最初の人は「○○ の ばん」を出してから、2人目以降は前の人が出した目隠し画面を待ってから選ぶ。
   async askPlayer(id, next, isFirst) {
     const p = this.game.players.get(id);
-    if (isFirst) this.coverPromise = this.showCover(`${p.name} の番`, '他の人は見ないでね', '準備OK', p);
+    if (isFirst) this.coverPromise = this.showCover(`${p.name} の ばん`, 'ほかの人は 見ないでね', 'じゅんびOK', p);
     await this.coverPromise;
     const action = await this.choose(id);
     this.coverPromise = next
-      ? this.showCover(`次は ${next.name} の番`, `決定しました。${next.name} に渡してね`, '準備OK', next)
-      : this.showCover('全員そろいました', 'みんなで画面を見よう', '結果を見る', null);
+      ? this.showCover(`つぎは ${next.name} の ばん`, `きまったよ。${next.name} に わたしてね`, 'じゅんびOK', next)
+      : this.showCover('みんな きまった！', 'みんなで 画面を 見よう', 'けっかを 見る', null);
     return action;
   }
 
@@ -241,7 +277,7 @@ class GameApp {
     cover.classList.remove('hidden');
     this.setActionsEnabled(false);
     this.renderer.focusId = player ? player.id : null;
-    this.setPhase(player ? `${player.name} に渡してね` : '結果発表の準備OK？', color);
+    this.setPhase(player ? `${player.name} に わたしてね` : 'みんなで 見る じゅんびOK？', color);
     const shownAt = performance.now();
     btn.classList.add('wait');
     setTimeout(() => btn.classList.remove('wait'), COVER_GUARD_MS);
@@ -262,19 +298,19 @@ class GameApp {
     const p = g.players.get(id);
     const color = playerColor(id);
     this.renderer.focusId = id;
-    this.setPhase(`${p.name} が選んでいます`, color);
-    const nameEl = document.getElementById('chooser-name');
-    nameEl.textContent = p.name;
-    nameEl.style.color = color;
-    document.getElementById('mp-display').textContent = `${p.mp}/10`;
-    document.getElementById('st-display').textContent = `${p.stamina}/10`;
+    this.setPhase(`${p.name} が えらんでいます`, color);
+    this.showChooser(p);
     document.querySelectorAll('.action-btn').forEach((btn) => {
-      const cost = ACTION_COSTS[btn.dataset.action];
-      btn.classList.toggle('cannot-afford', p.mp < cost.mp || p.stamina < cost.st);
+      const type = btn.dataset.action;
+      const { ok, reason } = g.canUse(id, type);
+      btn.dataset.usable = ok ? '1' : '0';
+      btn.classList.toggle('unusable', !ok);
+      let note = ok ? ACTION_NOTES[type] : REASON_NOTES[reason];
+      if (ok && type === 'charge' && p.ammo >= MAX_AMMO) note = 'もう いっぱい';
+      btn.querySelector('.action-note').textContent = note;
     });
-    const targets = new Set(g.getAlignedOpponents(id).map((o) => o.dir));
-    document.querySelectorAll('.dir-btn').forEach((btn) => btn.classList.toggle('has-target', targets.has(btn.dataset.dir)));
-    // 「準備OK」の2度押しが下の行動ボタンに当たらないよう、少し待ってから押せるようにする
+    this.hideTargetPad();
+    // 「じゅんびOK」の2度押しが下の行動ボタンに当たらないよう、少し待ってから押せるようにする
     this.setActionsEnabled(false);
     return new Promise((resolve) => {
       let settled = false;
@@ -286,43 +322,73 @@ class GameApp {
         this.stopTimer();
         this.currentChoice = null;
         this.setActionsEnabled(false);
-        if (timedOut) this.log(`${p.name}: 時間切れでチャージ`, 'system');
+        this.clearChooser();
+        if (timedOut) this.log(`${p.name}: じかんぎれで ためる`, 'system');
         resolve(action);
       };
-      this.currentChoice = { playerId: id, finish, selected: null };
+      this.currentChoice = { playerId: id, finish };
       if (this.timeLimit > 0) this.startTimer(this.timeLimit, () => finish({ type: 'charge' }, true));
     });
   }
 
   onActionButton(action) {
     const c = this.currentChoice;
-    if (!c) return;
-    const p = this.game.players.get(c.playerId);
-    const cost = ACTION_COSTS[action];
-    if (p.mp < cost.mp || p.stamina < cost.st) {
-      const msg = p.mp < cost.mp ? `MPが${cost.mp - p.mp}足りないので使えません` : `STが${cost.st - p.stamina}足りないので使えません`;
-      document.getElementById('error-text').textContent = msg;
-      document.getElementById('error-message').classList.remove('hidden');
-      return;
-    }
+    if (!c || !this.game.canUse(c.playerId, action).ok) return;
     if (action === 'shoot') {
-      c.selected = 'shoot';
-      document.querySelectorAll('.action-btn').forEach((btn) => btn.classList.toggle('selected', btn.dataset.action === 'shoot'));
-      document.getElementById('direction-pad').classList.add('show');
+      const targets = this.game.getAlignedOpponents(c.playerId);
+      if (targets.length === 1) c.finish({ type: 'shoot', direction: targets[0].dir }, false);
+      else if (targets.length > 1) this.showTargetPad(targets);
       return;
     }
     c.finish({ type: action }, false);
   }
 
-  onDirButton(dir) {
-    const c = this.currentChoice;
-    if (!c || c.selected !== 'shoot') return;
-    c.finish({ type: 'shoot', direction: dir }, false);
+  // 「だれを うつ？」。ねらえる相手ごとに名前のボタンを出す
+  showTargetPad(targets) {
+    const box = document.getElementById('target-buttons');
+    box.replaceChildren();
+    for (const t of targets) {
+      const target = this.game.players.get(t.id);
+      const btn = el('button', 'target-btn', `${DIR_ARROWS[t.dir]} ${target.name}`);
+      btn.type = 'button';
+      btn.dataset.dir = t.dir;
+      btn.style.borderColor = playerColor(t.id);
+      btn.addEventListener('click', () => {
+        const c = this.currentChoice;
+        if (c) c.finish({ type: 'shoot', direction: t.dir }, false);
+      });
+      box.append(btn);
+    }
+    document.getElementById('action-panel').classList.add('targeting');
+    document.getElementById('target-pad').classList.add('show');
+  }
+
+  hideTargetPad() {
+    document.getElementById('action-panel').classList.remove('targeting');
+    document.getElementById('target-pad').classList.remove('show');
+    document.getElementById('target-buttons').replaceChildren();
   }
 
   setActionsEnabled(enabled) {
-    document.querySelectorAll('.action-btn, .dir-btn').forEach((btn) => { btn.disabled = !enabled; btn.classList.remove('selected'); });
-    if (!enabled) document.getElementById('direction-pad').classList.remove('show');
+    document.querySelectorAll('.action-btn').forEach((btn) => { btn.disabled = !enabled || btn.dataset.usable === '0'; });
+    if (!enabled) this.hideTargetPad();
+  }
+
+  showChooser(p) {
+    const nameEl = document.getElementById('chooser-name');
+    nameEl.textContent = p.name;
+    nameEl.style.color = playerColor(p.id);
+    document.getElementById('ammo-display').textContent = ammoText(p.ammo);
+    document.getElementById('score-display').textContent = String(p.score);
+    document.getElementById('player-stats-display').classList.remove('idle');
+  }
+
+  // 選んでいる人がいないときは、前の人の たま・⭐ を残さない
+  clearChooser() {
+    document.getElementById('chooser-name').textContent = '';
+    document.getElementById('ammo-display').textContent = '';
+    document.getElementById('score-display').textContent = '';
+    document.getElementById('player-stats-display').classList.add('idle');
   }
 
   // ==================== 制限時間 ====================
@@ -359,11 +425,13 @@ class GameApp {
     document.getElementById('phase-display-large').style.borderColor = color;
   }
 
-  showTurnBanner(n) {
+  showBanner(text, cls, ms) {
     const notif = document.getElementById('turn-notification');
-    notif.textContent = `ターン ${n}`;
+    notif.textContent = text;
+    notif.classList.toggle('spurt', cls === 'spurt');
     notif.classList.add('show');
-    setTimeout(() => notif.classList.remove('show'), 700);
+    clearTimeout(this.bannerTimer);
+    this.bannerTimer = setTimeout(() => notif.classList.remove('show'), ms);
   }
 
   showNotice(text) {
@@ -371,7 +439,7 @@ class GameApp {
     notice.textContent = text;
     notice.classList.add('show');
     clearTimeout(this.noticeTimer);
-    this.noticeTimer = setTimeout(() => notice.classList.remove('show'), 2500);
+    this.noticeTimer = setTimeout(() => notice.classList.remove('show'), 3000);
   }
 
   updatePlayerInfo() {
@@ -384,10 +452,11 @@ class GameApp {
       dot.style.background = playerColor(id);
       nameRow.append(dot, el('span', '', p.name + (p.isCPU ? ' 🤖' : '')));
       const stats = el('div', 'player-info-stats');
-      for (const [cls, icon, word, value] of [['mp', '⚡', 'MP', `${p.mp}/10`], ['st', '🔥', 'ST', `${p.stamina}/10`], ['score', '★', 'スコア', String(p.score)]]) {
+      for (const [cls, icon, word, value] of [['score', '⭐', '', String(p.score)], ['ammo', '', 'たま', ammoText(p.ammo)]]) {
         const line = el('div', `stat-line ${cls}`);
         const label = el('span', 'stat-label');
-        label.append(el('span', '', icon), el('span', 'stat-word', ` ${word}`));
+        if (icon) label.append(el('span', '', icon));
+        if (word) label.append(el('span', 'stat-word', word));
         line.append(label, el('span', 'stat-value', value));
         stats.append(line);
       }
@@ -398,38 +467,96 @@ class GameApp {
 
   actionName(action) {
     let name = ACTION_LABELS[action.type] || action.type;
-    if (action.direction) name += `(${DIR_LABELS[action.direction]})`;
+    if (action.direction) name += `（${DIR_LABELS[action.direction]}）`;
     return name;
   }
 
   logResult(result) {
     const name = (id) => this.game.players.get(id).name;
     for (const h of result.hits) {
-      if (h.kind === 'blocked') this.log(`🛡️ ${name(h.targetId)} が ${name(h.shooterId)} の弾をガード！`, 'block');
-      else if (h.kind === 'reflect') this.log(`🔁 ${name(h.targetId)} が ${name(h.shooterId)} の弾をリフレクト！`, 'reflect');
-      else if (h.byReflection) this.log(`💥 ${name(h.shooterId)} が跳ね返した弾が ${name(h.targetId)} に命中！`, 'hit');
-      else this.log(`💥 ${name(h.shooterId)} が ${name(h.targetId)} に命中！`, 'hit');
+      if (h.kind === 'blocked') this.log(`🛡️ ${name(h.targetId)} が ${name(h.shooterId)} の たまを ふせいだ！`, 'block');
+      else if (h.kind === 'reflect') this.log(`🔁 ${name(h.targetId)} が ${name(h.shooterId)} の たまを はねかえした！`, 'reflect');
+      else if (h.byReflection) this.log(`💥 ${name(h.shooterId)} が はねかえした たまが ${name(h.targetId)} に あたった！ ⭐+${h.points}`, 'hit');
+      else this.log(`💥 ${name(h.shooterId)} の たまが ${name(h.targetId)} に あたった！ ⭐+${h.points}`, 'hit');
     }
-    for (let i = 0; i < result.clashes.length; i++) this.log('⚡ 弾どうしがぶつかって相殺！', 'system');
+    for (let i = 0; i < result.clashes.length; i++) this.log('💥 たまどうしが ぶつかって きえた！', 'system');
   }
 
+  // 試合終了: ボーナス⭐を配り、1つずつ発表してから順位を出す
   showResults() {
     this.inGame = false;
     this.renderer.focusId = null;
-    this.setPhase('試合終了', '#ff4757');
+    this.clearChooser();
+    document.getElementById('spurt-badge').classList.add('hidden');
+    this.setPhase('しあい しゅうりょう！', '#ff4757');
+    const awards = this.game.applyBonusAwards();
+    const name = (id) => this.game.players.get(id).name;
+    for (const a of awards) this.log(`${a.emoji} ${a.title}: ${a.winners.map(name).join('・')} ⭐+1`, 'system');
+    this.renderRanking();
+    const bonus = document.getElementById('bonus-stage');
+    const final = document.getElementById('final-stage');
+    document.getElementById('result-overlay').classList.remove('hidden');
+    // 発表が終わるまで、まわりの ⭐ はボーナス前のままにしておく
+    const showFinal = () => {
+      this.bonusStep = null;
+      bonus.classList.add('hidden');
+      final.classList.remove('hidden');
+      this.updatePlayerInfo();
+    };
+    if (awards.length === 0) { showFinal(); return; }
+    final.classList.add('hidden');
+    bonus.classList.remove('hidden');
+    const nextBtn = document.getElementById('bonus-next-btn');
+    let i = 0;
+    let shownAt = 0;
+    const showCard = () => {
+      const a = awards[i];
+      const card = document.getElementById('bonus-card');
+      const winners = el('div', 'bonus-winners');
+      for (const id of a.winners) {
+        const chip = el('span', 'bonus-winner', name(id));
+        chip.style.borderColor = playerColor(id);
+        winners.append(chip);
+      }
+      card.replaceChildren(
+        el('div', 'bonus-emoji', a.emoji),
+        el('div', 'bonus-title', a.title),
+        el('div', 'bonus-desc', `${a.desc}（${a.value}かい）`),
+        winners,
+        el('div', 'bonus-plus', '⭐+1'),
+      );
+      // カードの出てくるアニメーションをやり直す
+      card.style.animation = 'none';
+      void card.offsetWidth;
+      card.style.animation = '';
+      nextBtn.textContent = i === awards.length - 1 ? 'けっかを 見る' : 'つぎへ';
+      shownAt = performance.now();
+    };
+    this.bonusStep = () => {
+      if (performance.now() - shownAt < COVER_GUARD_MS) return;
+      i++;
+      if (i < awards.length) showCard(); else showFinal();
+    };
+    showCard();
+  }
+
+  renderRanking() {
     const list = document.getElementById('result-list');
     list.replaceChildren();
     const medals = ['🥇', '🥈', '🥉'];
     for (const { player, rank } of this.game.getRankings()) {
       const row = el('div', 'result-row');
+      const nameBox = el('div', 'result-name');
+      nameBox.append(el('div', 'result-player', player.name),
+        el('div', 'result-stats', `あてた ${player.landedCount}・あてられた ${player.hitCount}・ひろった ${player.pickupCount}`));
+      nameBox.firstChild.style.color = playerColor(player.id);
       row.append(
-        el('span', 'result-rank', rank <= 3 ? medals[rank - 1] : `${rank}位`),
-        el('span', 'result-name', player.name),
-        el('span', 'result-stats', `得点:${player.score} | 被弾:${player.hitCount} | 発射:${player.shotCount}`),
+        el('span', 'result-rank', rank <= 3 ? medals[rank - 1] : `${rank}い`),
+        nameBox,
+        el('span', 'result-score', `⭐${player.score}`),
       );
       list.append(row);
     }
-    document.getElementById('result-overlay').classList.remove('hidden');
   }
 
   log(msg, type = '') {
