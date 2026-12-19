@@ -263,19 +263,57 @@ test('mapSizeFor picks the board size from the number of players', () => {
 const humans = (n) => Array.from({ length: n }, (_, i) => ({ name: `P${i}`, isCPU: false }));
 const positions = (g) => new Map([...g.players].map(([id, p]) => [id, { ...p.pos }]));
 
-test('computeAutoMoves gives a human a showdown almost every turn', () => {
-  let turns = 0, showdown = 0;
-  for (let s = 0; s < 100; s++) {
+const anyoneInLine = (g) => [...g.players.keys()].some(id => g.getAlignedOpponents(id).length > 0);
+// 2人で8ターンを games 回。向かい合ったターンの数と、何も起きないターンが3回続いた回数を数える
+const playTwoPlayerGames = (games) => {
+  let turns = 0, showdown = 0, threeCalm = 0, calmRun = 0;
+  for (let s = 0; s < games; s++) {
     const g = new GameManager();
     g.setupGame(humans(2), 5, { seed: 'sd' + s, maxTurns: 8 });
+    calmRun = 0;
     for (let t = 0; t < 8; t++) {
       g.applyMoves(g.computeAutoMoves());
       turns++;
-      if ([...g.players.keys()].some(id => g.getAlignedOpponents(id).length > 0)) showdown++;
+      if (anyoneInLine(g)) { showdown++; calmRun = 0; } else if (++calmRun === 3) threeCalm++;
       g.currentTurn++;
     }
   }
-  assert.ok(showdown / turns >= 0.95, `${showdown}/${turns}`);
+  return { turns, showdown, threeCalm };
+};
+
+test('computeAutoMoves: two players face each other often, but not every turn', () => {
+  const { turns, showdown } = playTwoPlayerGames(200);
+  const rate = showdown / turns;
+  assert.ok(rate >= 0.6 && rate <= 0.8, `${showdown}/${turns}`);
+});
+
+test('computeAutoMoves: a calm turn is almost always followed by a showdown', () => {
+  let calm = 0, followed = 0;
+  for (let s = 0; s < 200; s++) {
+    const g = new GameManager();
+    g.setupGame(humans(2), 5, { seed: 'cf' + s, maxTurns: 8 });
+    for (let t = 0; t < 8; t++) {
+      const wasCalm = !anyoneInLine(g);
+      g.applyMoves(g.computeAutoMoves());
+      if (wasCalm) { calm++; if (anyoneInLine(g)) followed++; }
+      g.currentTurn++;
+    }
+  }
+  assert.ok(followed / calm >= 0.95, `${followed}/${calm}`);
+  assert.equal(playTwoPlayerGames(200).threeCalm, 0);
+});
+
+test('computeAutoMoves leaves the move to chance when someone is already in line', () => {
+  let checked = 0;
+  for (let s = 0; s < 200; s++) {
+    const g = new GameManager();
+    g.setupGame(humans(2), 5, { seed: 'ch' + s, maxTurns: 8 });
+    if (!anyoneInLine(g)) continue;
+    checked++;
+    const chance = g.planMoves(new SeededRandom(`ch${s}_0_allmoves`));
+    assert.deepEqual([...g.computeAutoMoves()], [...chance], `seed ch${s}`);
+  }
+  assert.ok(checked >= 20, `only ${checked} seeds started in line`);
 });
 
 test('computeAutoMoves is deterministic for a seed', () => {

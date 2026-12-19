@@ -7,7 +7,7 @@ const START_AMMO = 1;
 const ACTION_COSTS = { charge: 0, shoot: 1, guard: 0, reflect: 2 };
 // 最後のこのターン数は、手に入る ⭐ が2倍（ラストスパート）
 const LAST_SPURT_TURNS = 2;
-// 移動を選び直して「人間の誰かが一直線に並ぶ」ようにする回数の上限
+// 何も起きなかったターンの次に、移動を選び直して「人間の誰かが一直線に並ぶ」ようにする回数の上限
 const SHOWDOWN_TRIES = 12;
 // ボーナス⭐発表の賞（同点は全員、数が0の賞は出さない）
 const BONUS_AWARDS = [
@@ -383,12 +383,16 @@ class GameManager {
     return (dist === 2 && (x < 0 || x >= this.mapSize || y < 0 || y >= this.mapSize)) ? 1 : dist;
   }
 
-  // 全員分の移動を決める。人間の誰かが一直線に並ぶ移動になるまで、乱数を変えて選び直す
+  // 全員分の移動を決める。
+  // いま人間の誰かが一直線に並んでいる（前のターンに向かい合った）なら、移動は運まかせ。
+  // 誰も並んでいない（前のターンは何も起きなかった）なら、人間の誰かが並ぶ移動になるまで乱数を変えて選び直す
   // （1回目は今までと同じ乱数。SHOWDOWN_TRIES 回でだめなら1回目の移動にする）。
+  // 2人だと向かい合うのはおよそ7割、何も起きないターンは2回までしか続かない。
   computeAutoMoves() {
     const base = (this.seed || '') + '_' + this.currentTurn + '_allmoves';
+    const tries = this.hasShowdownAfter(new Map()) ? 1 : SHOWDOWN_TRIES;
     let first = null;
-    for (let k = 0; k < SHOWDOWN_TRIES; k++) {
+    for (let k = 0; k < tries; k++) {
       const moves = this.planMoves(new SeededRandom(k === 0 ? base : `${base}_${k}`));
       if (!first) first = moves;
       if (this.hasShowdownAfter(moves)) return moves;
