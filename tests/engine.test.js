@@ -5,7 +5,8 @@ const E = require('../js/engine.js');
 test('engine module exports the game classes', () => {
   for (const k of ['SeededRandom', 'TurnResolver', 'GameManager']) assert.equal(typeof E[k], 'function');
   assert.deepEqual(E.DIRECTIONS, ['up', 'down', 'left', 'right']);
-  assert.deepEqual(E.ACTION_COSTS.reflect, { mp: 3, st: 3 });
+  assert.deepEqual(E.ACTION_COSTS, { charge: 0, shoot: 1, guard: 0, reflect: 2 });
+  assert.deepEqual([E.MAX_AMMO, E.START_AMMO, E.LAST_SPURT_TURNS], [3, 1, 2]);
 });
 
 // ==================== 共通ヘルパー ====================
@@ -16,8 +17,8 @@ function makeGame(specs, mapSize = 7) {
   specs.forEach((s, i) => {
     const p = g.players.get(`p${i}`);
     p.pos = { ...s.pos };
-    if (s.mp !== undefined) p.mp = s.mp;
-    if (s.st !== undefined) p.stamina = s.st;
+    if (s.ammo !== undefined) p.ammo = s.ammo;
+    if (s.guarded !== undefined) p.guardedLastTurn = s.guarded;
   });
   return g;
 }
@@ -29,8 +30,8 @@ test('setupGame creates players with defaults on distinct cells', () => {
   const g = new GameManager();
   g.setupGame([{ name: 'A', isCPU: false }, { name: 'B', isCPU: true }, { name: 'C', isCPU: false }], 5, { seed: 's1', maxTurns: 10 });
   const ps = [...g.players.values()];
-  assert.deepEqual(ps.map(p => [p.id, p.name, p.isCPU, p.mp, p.stamina, p.score]),
-    [['p0','A',false,3,5,0], ['p1','B',true,3,5,0], ['p2','C',false,3,5,0]]);
+  assert.deepEqual(ps.map(p => [p.id, p.name, p.isCPU, p.ammo, p.score, p.guardedLastTurn]),
+    [['p0','A',false,1,0,false], ['p1','B',true,1,0,false], ['p2','C',false,1,0,false]]);
   assert.equal(new Set(ps.map(p => key(p.pos))).size, 3);
   assert.equal(g.maxTurns, 10);
 });
@@ -111,6 +112,7 @@ test('two shooters hitting the same target on the same step both score', () => {
   assert.equal(g.players.get('p0').score, 1);
   assert.equal(g.players.get('p2').score, 1);
   assert.equal(g.players.get('p1').hitCount, 2);
+  assert.deepEqual([g.players.get('p0').landedCount, g.players.get('p2').landedCount], [1, 1]);
 });
 
 test('guard blocks every incoming bullet', () => {
@@ -118,17 +120,20 @@ test('guard blocks every incoming bullet', () => {
   const r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' }, p2: { type: 'shoot', direction: 'down' }, p1: { type: 'guard' } }));
   assert.deepEqual(r.hits.map(h => h.kind), ['blocked', 'blocked']);
   assert.equal(g.players.get('p0').score + g.players.get('p2').score, 0);
-  assert.equal(g.players.get('p1').mp, 2);
+  assert.equal(g.players.get('p1').ammo, 1);
+  assert.equal(g.players.get('p1').blockCount, 2);
 });
 
 test('reflect sends the bullet back and the reflector scores', () => {
-  const g = makeGame([{ pos: { x: 0, y: 3 } }, { pos: { x: 3, y: 3 }, mp: 3, st: 3 }]);
+  const g = makeGame([{ pos: { x: 0, y: 3 } }, { pos: { x: 3, y: 3 }, ammo: 2 }]);
   const r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' }, p1: { type: 'reflect' } }));
   assert.deepEqual(r.hits.map(h => [h.kind, h.targetId, h.shooterId, h.byReflection]),
     [['reflect','p1','p0',false], ['hit','p0','p1',true]]);
   assert.equal(g.players.get('p1').score, 1);
   assert.equal(g.players.get('p0').hitCount, 1);
   assert.equal(r.bulletTrails[0].isReflected, true);
+  assert.equal(g.players.get('p1').ammo, 0);
+  assert.deepEqual([g.players.get('p1').blockCount, g.players.get('p1').landedCount], [1, 1]);
 });
 
 test('a bullet with no target ends at the last cell on the board', () => {
@@ -139,11 +144,11 @@ test('a bullet with no target ends at the last cell on the board', () => {
 });
 
 test('missing or unaffordable actions become charge', () => {
-  const g = makeGame([{ pos: { x: 0, y: 0 }, mp: 2 }, { pos: { x: 6, y: 6 } }]);
-  const r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' } }));
+  const g = makeGame([{ pos: { x: 0, y: 0 }, ammo: 0 }, { pos: { x: 6, y: 6 }, ammo: 1 }]);
+  const r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' }, p1: { type: 'reflect' } }));
   assert.equal(r.actions.get('p0').type, 'charge');
   assert.equal(r.actions.get('p1').type, 'charge');
-  assert.equal(g.players.get('p0').mp, 5);
+  assert.deepEqual([g.players.get('p0').ammo, g.players.get('p1').ammo], [1, 2]);
   assert.equal(g.currentTurn, 1);
 });
 
@@ -156,12 +161,14 @@ test('getAlignedOpponents returns the first player in each direction', () => {
   assert.deepEqual(aligned4().getAlignedOpponents('p0'), [{ id: 'p2', dir: 'up', dist: 2 }, { id: 'p3', dir: 'right', dist: 3 }]);
 });
 
-test('needsChoice: only when aligned and MP >= 1', () => {
+test('needsChoice: aligned and something other than charge is usable', () => {
   const g = aligned4();
-  assert.equal(g.needsChoice('p0'), true);
+  const p0 = g.players.get('p0');
   assert.equal(g.needsChoice('p4'), false);
-  g.players.get('p0').mp = 0;
-  assert.equal(g.needsChoice('p0'), false);
+  for (const [ammo, guarded, want] of [[1, false, true], [0, false, true], [1, true, true], [0, true, false]]) {
+    Object.assign(p0, { ammo, guardedLastTurn: guarded });
+    assert.equal(g.needsChoice('p0'), want, `ammo ${ammo} guarded ${guarded}`);
+  }
 });
 
 test('CPU charges when no one is aligned', () => {
@@ -169,23 +176,32 @@ test('CPU charges when no one is aligned', () => {
   for (let s = 0; s < 100; s++) assert.equal(g.getCPUAction('p4', new SeededRandom('c' + s)).type, 'charge');
 });
 
-test('CPU only shoots toward an aligned opponent and never picks an unaffordable action', () => {
+test('CPU only shoots toward an aligned opponent and never picks an action it cannot use', () => {
   for (const diff of ['easy', 'normal', 'hard']) {
     const g = aligned4(); g.cpuDifficulty = diff;
     for (let s = 0; s < 200; s++) {
-      for (const [mp, st] of [[3, 5], [1, 0], [10, 10]]) {
-        Object.assign(g.players.get('p0'), { mp, stamina: st });
-        const a = g.getCPUAction('p0', new SeededRandom(`${diff}${s}${mp}`));
+      for (const ammo of [0, 1, 2, 3]) for (const guarded of [false, true]) {
+        Object.assign(g.players.get('p0'), { ammo, guardedLastTurn: guarded });
+        const a = g.getCPUAction('p0', new SeededRandom(`${diff}${s}${ammo}${guarded}`));
         if (a.type === 'shoot') assert.ok(['up', 'right'].includes(a.direction));
+        assert.ok(g.canUse('p0', a.type).ok, `${diff} ammo ${ammo} guarded ${guarded}: ${a.type}`);
         assert.equal(g.normalizeAction('p0', a).type, a.type);
       }
     }
   }
 });
 
+test('CPU does not charge when its たま is full', () => {
+  for (const diff of ['easy', 'normal', 'hard']) {
+    const g = aligned4(); g.cpuDifficulty = diff;
+    g.players.get('p0').ammo = 3;
+    for (let s = 0; s < 200; s++) assert.notEqual(g.getCPUAction('p0', new SeededRandom('f' + diff + s)).type, 'charge');
+  }
+});
+
 test('hard CPU does not defend when no aligned opponent can shoot', () => {
   const g = aligned4(); g.cpuDifficulty = 'hard';
-  g.players.get('p2').mp = 2; g.players.get('p3').mp = 0; g.players.get('p0').mp = 10;
+  g.players.get('p2').ammo = 0; g.players.get('p3').ammo = 0; g.players.get('p0').ammo = 3;
   for (let s = 0; s < 200; s++) assert.ok(!['guard', 'reflect'].includes(g.getCPUAction('p0', new SeededRandom('h' + s)).type));
 });
 
@@ -193,6 +209,54 @@ test('getRankings gives equal ranks to equal scores', () => {
   const g = makeGame([{ pos: { x: 0, y: 0 } }, { pos: { x: 1, y: 1 } }, { pos: { x: 2, y: 2 } }, { pos: { x: 3, y: 3 } }]);
   [3, 1, 3, 0].forEach((sc, i) => { g.players.get(`p${i}`).score = sc; });
   assert.deepEqual(g.getRankings().map(r => [r.player.id, r.rank]), [['p0', 1], ['p2', 1], ['p1', 3], ['p3', 4]]);
+});
+
+// ==================== パーティ版のルール ====================
+test('charge adds one たま up to 3', () => {
+  const g = makeGame([{ pos: { x: 0, y: 0 }, ammo: 3 }, { pos: { x: 6, y: 6 }, ammo: 1 }]);
+  const r = g.resolveTurn(new Map());
+  assert.deepEqual([g.players.get('p0').ammo, g.players.get('p1').ammo], [3, 2]);
+  assert.deepEqual([r.ammoChanges.get('p0') || 0, r.ammoChanges.get('p1')], [0, 1]);
+});
+
+test('shoot costs 1 たま and reflect costs 2', () => {
+  const g = makeGame([{ pos: { x: 0, y: 3 }, ammo: 2 }, { pos: { x: 3, y: 3 }, ammo: 2 }]);
+  const r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' }, p1: { type: 'reflect' } }));
+  assert.deepEqual([g.players.get('p0').ammo, g.players.get('p1').ammo], [1, 0]);
+  assert.deepEqual([r.ammoChanges.get('p0'), r.ammoChanges.get('p1')], [-1, -2]);
+});
+
+test('guard two turns in a row becomes charge', () => {
+  const g = makeGame([{ pos: { x: 0, y: 0 } }, { pos: { x: 6, y: 6 } }]);
+  const types = [];
+  for (let t = 0; t < 3; t++) types.push(g.resolveTurn(act({ p0: { type: 'guard' } })).actions.get('p0').type);
+  assert.deepEqual(types, ['guard', 'charge', 'guard']);
+});
+
+test('canUse says why an action cannot be used', () => {
+  const g = makeGame([{ pos: { x: 0, y: 0 }, ammo: 1 }, { pos: { x: 6, y: 6 } }]);
+  assert.deepEqual(g.canUse('p0', 'shoot'), { ok: true, reason: null });
+  assert.deepEqual(g.canUse('p0', 'reflect'), { ok: false, reason: 'ammo' });
+  assert.deepEqual(g.canUse('p0', 'charge'), { ok: true, reason: null });
+  g.resolveTurn(act({ p0: { type: 'guard' } }));
+  assert.deepEqual(g.canUse('p0', 'guard'), { ok: false, reason: 'tired' });
+});
+
+test('the last two turns give double points', () => {
+  const g = makeGame([{ pos: { x: 0, y: 3 } }, { pos: { x: 3, y: 3 } }]);
+  g.maxTurns = 8;
+  g.currentTurn = 5;
+  assert.deepEqual([g.pointMultiplier(), g.isLastSpurt()], [1, false]);
+  g.currentTurn = 6;
+  assert.deepEqual([g.pointMultiplier(), g.isLastSpurt()], [2, true]);
+  const r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' } }));
+  assert.equal(r.multiplier, 2);
+  assert.equal(r.hits[0].points, 2);
+  assert.equal(g.players.get('p0').score, 2);
+});
+
+test('mapSizeFor picks the board size from the number of players', () => {
+  assert.deepEqual([2, 3, 4, 5, 6].map(n => GameManager.mapSizeFor(n)), [5, 6, 6, 7, 7]);
 });
 
 // ==================== 最終レビューの修正 ====================

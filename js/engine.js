@@ -1,7 +1,12 @@
 const PLAYER_COLORS = ['#ff4757','#2ed573','#ffa502','#70a1ff','#ff6b81','#1dd1a1','#feca57','#54a0ff','#ff9ff3','#48dbfb'];
 const DIRECTIONS = ['up','down','left','right'];
 const DIR_VEC = {up:{x:0,y:-1},down:{x:0,y:1},left:{x:-1,y:0},right:{x:1,y:0}};
-const ACTION_COSTS = { charge: { mp: 0, st: 0 }, shoot: { mp: 3, st: 0 }, guard: { mp: 1, st: 0 }, reflect: { mp: 3, st: 3 } };
+// 数字は「たま」だけ。ためる +1（上限 MAX_AMMO）、うつ 1こ、まもる 0こ（2ターン続けては使えない）、はねかえす 2こ
+const MAX_AMMO = 3;
+const START_AMMO = 1;
+const ACTION_COSTS = { charge: 0, shoot: 1, guard: 0, reflect: 2 };
+// 最後のこのターン数は、手に入る ⭐ が2倍（ラストスパート）
+const LAST_SPURT_TURNS = 2;
 // CPU が一直線上に相手がいるときに行動を選ぶ重み（強さ別）
 const CPU_WEIGHTS = {
   easy:   { charge: 0.40, shoot: 0.30, guard: 0.20, reflect: 0.10 },
@@ -29,14 +34,15 @@ class SeededRandom {
 
 // ==================== ターン解決エンジン ====================
 class TurnResolver {
-  constructor(players, mapSize) {
+  constructor(players, mapSize, multiplier = 1) {
     this.players = players;
     this.mapSize = mapSize;
+    this.multiplier = multiplier;
   }
   // 行動の解決（移動は含まない。移動は GameManager.applyMoves で1回だけ行う）
   // actions は GameManager.normalizeAction を通した全員分の行動
   resolve(turn, actions) {
-    const result = { turn, actions: new Map(actions), bulletTrails: [], hits: [], clashes: [], guards: [], reflects: [], charges: [], mpChanges: new Map(), staminaChanges: new Map() };
+    const result = { turn, multiplier: this.multiplier, actions: new Map(actions), bulletTrails: [], hits: [], clashes: [], guards: [], reflects: [], charges: [], ammoChanges: new Map() };
     this.resolveDefenses(actions, result);
     const bullets = this.resolveShooting(actions, result, turn);
     this.resolveBulletMovement(bullets, actions, result);
@@ -88,10 +94,10 @@ class TurnResolver {
     for (const [id, p] of this.players) {
       const a = actions.get(id);
       if (a?.type === 'guard') {
-        p.mp -= ACTION_COSTS.guard.mp; this.addChange(result.mpChanges, id, -ACTION_COSTS.guard.mp); result.guards.push(id);
+        result.guards.push(id);
       } else if (a?.type === 'reflect') {
-        p.mp -= ACTION_COSTS.reflect.mp; p.stamina -= ACTION_COSTS.reflect.st;
-        this.addChange(result.mpChanges, id, -ACTION_COSTS.reflect.mp); this.addChange(result.staminaChanges, id, -ACTION_COSTS.reflect.st);
+        p.ammo -= ACTION_COSTS.reflect;
+        this.addChange(result.ammoChanges, id, -ACTION_COSTS.reflect);
         result.reflects.push(id);
       }
     }
@@ -101,8 +107,8 @@ class TurnResolver {
     for (const [id, p] of this.players) {
       const a = actions.get(id);
       if (a?.type !== 'shoot') continue;
-      p.mp -= ACTION_COSTS.shoot.mp; p.shotCount++;
-      this.addChange(result.mpChanges, id, -ACTION_COSTS.shoot.mp);
+      p.ammo -= ACTION_COSTS.shoot; p.shotCount++;
+      this.addChange(result.ammoChanges, id, -ACTION_COSTS.shoot);
       bullets.push({ bulletId: `${id}_t${turn}`, ownerId: id, pos: { ...p.pos }, prev: null, direction: a.direction, isReflected: false, path: [{ ...p.pos }] });
     }
     return bullets;
@@ -161,36 +167,39 @@ class TurnResolver {
         const p = playerAt(b.pos);
         if (!p || (b.ownerId === p.id && !b.isReflected)) continue;
         const a = actions.get(p.id);
-        const record = (kind, byReflection) => result.hits.push({ kind, targetId: p.id, shooterId: b.ownerId, byReflection, bulletId: b.bulletId, step });
+        const record = (kind, byReflection, extra) => result.hits.push({ kind, targetId: p.id, shooterId: b.ownerId, byReflection, bulletId: b.bulletId, step, ...extra });
         if (b.isReflected) {
-          this.scoreHit(p, b); record('hit', true); finish(b, 'hit'); done.add(b);
+          record('hit', true, { points: this.scoreHit(p, b) }); finish(b, 'hit'); done.add(b);
         } else if (a?.type === 'guard') {
+          p.blockCount++;
           record('blocked', false); finish(b, 'blocked'); done.add(b);
         } else if (a?.type === 'reflect') {
+          p.blockCount++;
           record('reflect', false);
           b.direction = this.revDir(b.direction);
           b.isReflected = true;
           b.ownerId = p.id;
         } else {
-          this.scoreHit(p, b); record('hit', false); finish(b, 'hit'); done.add(b);
+          record('hit', false, { points: this.scoreHit(p, b) }); finish(b, 'hit'); done.add(b);
         }
       }
       active = active.filter(b => !done.has(b));
     }
   }
+  // 当てた人（はね返した弾ならはね返した人）に ⭐ を入れ、入れた数を返す
   scoreHit(target, bullet) {
     target.hitCount++;
     const shooter = this.players.get(bullet.ownerId);
-    if (shooter) shooter.score++;
+    if (shooter) { shooter.score += this.multiplier; shooter.landedCount++; }
+    return this.multiplier;
   }
   resolveCharges(actions, result) {
     for (const [id, p] of this.players) {
       const a = actions.get(id);
       if (a && a.type !== 'charge') continue;
-      p.mp = Math.min(p.mp + 3, 10);
-      p.stamina = Math.min(p.stamina + 1, 10);
-      this.addChange(result.mpChanges, id, 3);
-      this.addChange(result.staminaChanges, id, 1);
+      const before = p.ammo;
+      p.ammo = Math.min(p.ammo + 1, MAX_AMMO);
+      if (p.ammo !== before) this.addChange(result.ammoChanges, id, p.ammo - before);
       result.charges.push(id);
     }
   }
@@ -224,26 +233,43 @@ class GameManager {
     const shuffled = new SeededRandom(this.seed + '_pos').shuffle(cells);
     playerDefs.forEach((def, i) => {
       const id = `p${i}`;
-      this.players.set(id, { id, name: def.name, isCPU: !!def.isCPU, pos: shuffled[i], mp: 3, stamina: 5, score: 0, isAlive: true, hitCount: 0, shotCount: 0 });
+      this.players.set(id, {
+        id, name: def.name, isCPU: !!def.isCPU, pos: shuffled[i], ammo: START_AMMO, score: 0, isAlive: true,
+        hitCount: 0, shotCount: 0, landedCount: 0, blockCount: 0, pickupCount: 0, guardedLastTurn: false,
+      });
     });
   }
   // 移動を1回だけ適用する。実際に動いた人の移動先を返す。
   applyMoves(moves) {
     return new TurnResolver(this.players, this.mapSize).resolveAutoMoves(moves);
   }
-  // 行動を解決する（移動はしない）。
-  // 行動がない・MP/ST が足りない・射撃に方向がない場合はチャージにする
-  normalizeAction(playerId, action) {
+  // 人数に合わせた盤の大きさ（開始画面の「おまかせ」）
+  static mapSizeFor(playerCount) {
+    return playerCount <= 2 ? 5 : playerCount <= 4 ? 6 : 7;
+  }
+  // その行動を今使えるか。使えないときは理由（'ammo' たまが足りない / 'tired' まもるを続けて使う）
+  canUse(playerId, type) {
     const p = this.players.get(playerId);
-    const cost = action && ACTION_COSTS[action.type];
-    if (!p || !cost || p.mp < cost.mp || p.stamina < cost.st) return { type: 'charge' };
+    if (!p || !(type in ACTION_COSTS)) return { ok: false, reason: null };
+    if (p.ammo < ACTION_COSTS[type]) return { ok: false, reason: 'ammo' };
+    if (type === 'guard' && p.guardedLastTurn) return { ok: false, reason: 'tired' };
+    return { ok: true, reason: null };
+  }
+  // ラストスパート（最後の LAST_SPURT_TURNS ターン）は ⭐ が2倍
+  isLastSpurt() { return this.currentTurn >= this.maxTurns - LAST_SPURT_TURNS; }
+  pointMultiplier() { return this.isLastSpurt() ? 2 : 1; }
+  // 行動を解決する（移動はしない）。
+  // 行動がない・使えない・うつのに方向がない場合はためるにする
+  normalizeAction(playerId, action) {
+    if (!action || !this.canUse(playerId, action.type).ok) return { type: 'charge' };
     if (action.type === 'shoot') return DIRECTIONS.includes(action.direction) ? { type: 'shoot', direction: action.direction } : { type: 'charge' };
     return { type: action.type };
   }
   resolveTurn(actions) {
     const normalized = new Map();
     for (const id of this.players.keys()) normalized.set(id, this.normalizeAction(id, actions.get(id)));
-    const result = new TurnResolver(this.players, this.mapSize).resolve(this.currentTurn, normalized);
+    const result = new TurnResolver(this.players, this.mapSize, this.pointMultiplier()).resolve(this.currentTurn, normalized);
+    for (const [id, p] of this.players) p.guardedLastTurn = normalized.get(id).type === 'guard';
     this.currentTurn++;
     this.turnResults.push(result);
     return result;
@@ -273,9 +299,10 @@ class GameManager {
     }
     return result;
   }
-  // 端末を渡して選んでもらう必要があるか（一直線上に相手がいて、MP が 1 以上）
+  // 端末を渡して選んでもらう必要があるか（一直線上に相手がいて、ためる以外に使える行動がある）
   needsChoice(playerId) {
-    return this.players.get(playerId).mp >= 1 && this.getAlignedOpponents(playerId).length > 0;
+    if (this.getAlignedOpponents(playerId).length === 0) return false;
+    return ['shoot', 'guard', 'reflect'].some(t => this.canUse(playerId, t).ok);
   }
   // 2マス先が盤外なら1マスにする
   fitDist(pos, dir, dist) {
@@ -371,14 +398,17 @@ class GameManager {
   getCPUAction(playerId, rng = new SeededRandom(Date.now() + playerId + this.currentTurn)) {
     const me = this.players.get(playerId);
     const aligned = this.getAlignedOpponents(playerId);
-    if (aligned.length === 0 || me.mp === 0) return { type: 'charge' };
+    if (aligned.length === 0) return { type: 'charge' };
     const weights = { ...(CPU_WEIGHTS[this.cpuDifficulty] || CPU_WEIGHTS.normal) };
-    // むずかしい: 一直線上の相手が誰も撃てない（MP 3 未満）なら守らない
-    if (this.cpuDifficulty === 'hard' && !aligned.some(o => this.players.get(o.id).mp >= ACTION_COSTS.shoot.mp)) {
+    // たまがいっぱいなら、ためても増えないので選ばない
+    if (me.ammo >= MAX_AMMO) weights.charge = 0;
+    // むずかしい: 一直線上の相手が誰もうてない（たま 0）なら守らない
+    if (this.cpuDifficulty === 'hard' && !aligned.some(o => this.players.get(o.id).ammo >= ACTION_COSTS.shoot)) {
       weights.guard = 0;
       weights.reflect = 0;
     }
-    const options = Object.keys(weights).filter(t => weights[t] > 0 && me.mp >= ACTION_COSTS[t].mp && me.stamina >= ACTION_COSTS[t].st);
+    const options = Object.keys(weights).filter(t => weights[t] > 0 && this.canUse(playerId, t).ok);
+    if (options.length === 0) return { type: 'charge' };
     const total = options.reduce((sum, t) => sum + weights[t], 0);
     let r = rng.next() * total;
     let type = options[options.length - 1];
@@ -388,4 +418,4 @@ class GameManager {
   }
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { PLAYER_COLORS, DIRECTIONS, DIR_VEC, ACTION_COSTS, SeededRandom, TurnResolver, GameManager };
+if (typeof module !== 'undefined' && module.exports) module.exports = { PLAYER_COLORS, DIRECTIONS, DIR_VEC, ACTION_COSTS, MAX_AMMO, START_AMMO, LAST_SPURT_TURNS, SeededRandom, TurnResolver, GameManager };
