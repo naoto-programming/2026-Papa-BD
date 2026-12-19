@@ -16,7 +16,8 @@ function assert(cond, msg) { if (!cond) throw new Error(msg); }
 
 // ==================== 共通ヘルパー ====================
 // 開始画面で人数・種類・設定を入れて開始する。names[i] が '' なら名前欄を空にする。
-async function setup(page, { names = ['', ''], types = [], mapSize = 5, maxTurns = 10, timeLimit = 0 } = {}) {
+// mapSize は 'auto'（おまかせ）か 5/7/9。盤の大きさと持ち時間は「こまかい設定」の中にある。
+async function setup(page, { names = ['', ''], types = [], mapSize = 'auto', maxTurns = 6, timeLimit = 0 } = {}) {
   await page.goto(BASE);
   await page.waitForSelector('#start-btn');
   let rows = await page.locator('.player-row').count();
@@ -27,31 +28,43 @@ async function setup(page, { names = ['', ''], types = [], mapSize = 5, maxTurns
     const want = types[i] || 'human';
     if ((await row.locator('button.player-type').getAttribute('data-type')) !== want) await row.locator('button.player-type').click();
   }
-  await page.selectOption('#map-size', String(mapSize));
   await page.selectOption('#max-turns', String(maxTurns));
-  await page.selectOption('#time-limit', String(timeLimit));
+  if (mapSize !== 'auto' || timeLimit !== 0) {
+    await page.locator('details.advanced summary').click();
+    await page.selectOption('#map-size', String(mapSize));
+    await page.selectOption('#time-limit', String(timeLimit));
+  }
   await page.click('#start-btn');
 }
 
 const coverVisible = (page) => page.locator('#cover').isVisible();
 async function tapCover(page) { await sleep(450); await page.locator('#cover-btn').click({ timeout: 2000 }).catch(() => {}); await sleep(100); }
-const enabledActions = (page) => page.locator('.action-btn:not([disabled]):not(.cannot-afford)');
+const enabledActions = (page) => page.locator('.action-btn:not([disabled])');
+const targetPadShown = (page) => page.locator('#target-pad.show').isVisible();
 
-// 結果画面が出るまで、目隠し画面を進め、払える行動をランダムに選び続ける
-async function playUntilResult(page, { maxMs = 150000 } = {}) {
+// 結果画面が出ていればボーナス発表を進めて、順位が見えたら true
+async function stepResult(page) {
+  if (!(await page.locator('#result-overlay').isVisible())) return false;
+  if (await page.locator('#final-stage').isVisible()) return true;
+  await sleep(450);
+  await page.locator('#bonus-next-btn').click({ timeout: 1000 }).catch(() => {});
+  return false;
+}
+
+// 結果画面（順位）が出るまで、目隠し画面を進め、使える行動をランダムに選び続ける
+async function playUntilResult(page, { maxMs = 150000, onBonus = null } = {}) {
   const start = Date.now();
   while (Date.now() - start < maxMs) {
-    if (await page.locator('#result-overlay').isVisible()) return Date.now() - start;
+    if (onBonus && await page.locator('#bonus-stage').isVisible()) { await onBonus(); onBonus = null; }
+    if (await stepResult(page)) return Date.now() - start;
+    if (await page.locator('#result-overlay').isVisible()) continue;
     if (await coverVisible(page)) { await tapCover(page); continue; }
+    if (await targetPadShown(page)) { await page.locator('.target-btn').first().click({ timeout: 1000 }).catch(() => {}); continue; }
     const acts = enabledActions(page);
     const n = await acts.count();
     if (n > 0) {
       await acts.nth(Math.floor(Math.random() * n)).click({ timeout: 1000 }).catch(() => {});
       await sleep(100);
-      if (await page.locator('#direction-pad.show').isVisible()) {
-        const t = page.locator('.dir-btn.has-target:not([disabled])');
-        if (await t.count()) await t.first().click(); else await page.locator('.dir-btn:not([disabled])').first().click();
-      }
       continue;
     }
     await sleep(150);
@@ -70,6 +83,29 @@ async function waitForChoice(page, maxMs = 60000) {
   }
   throw new Error('選択画面が出ない');
 }
+
+// 「うつ」を押し続けて、「だれを うつ？」が出るまで進める（うてなければ ためる で次へ）。
+// 1試合で出ないこともある（1%ほど）ので、そのときは「もう1回」で続ける。
+async function untilTargetPad(page, maxMs = 240000) {
+  const start = Date.now();
+  while (Date.now() - start < maxMs) {
+    if (await targetPadShown(page)) return;
+    if (await page.locator('#result-overlay').isVisible()) {
+      if (await stepResult(page)) await page.locator('#replay-btn').click();
+      continue;
+    }
+    if (await coverVisible(page)) { await tapCover(page); continue; }
+    if (await enabledActions(page).count() > 0) {
+      const shoot = page.locator('.action-btn[data-action=shoot]:not([disabled])');
+      if (await shoot.count()) await shoot.click();
+      else await page.locator('.action-btn[data-action=charge]').click();
+      await sleep(150);
+      continue;
+    }
+    await sleep(150);
+  }
+  throw new Error('「だれを うつ？」が出ない');
+}
 const logText = (page) => page.locator('#log-panel').innerText();
 
 // ==================== シナリオ ====================
@@ -81,21 +117,34 @@ const scenarios = {
     assert(ok, 'GameManager / GameRenderer がグローバルにない');
   },
 
+  // 2人で6ターン: ラストスパートは5ターン目に1回だけ、ボーナス発表のあとに順位
   async fullGame2Humans(page) {
-    await setup(page, { names: ['あ', 'い'], mapSize: 5, maxTurns: 10 });
-    const ms = await playUntilResult(page, { maxMs: 150000 });
+    await setup(page, { names: ['あ', 'い'], maxTurns: 6 });
+    let bonusTitle = null;
+    const ms = await playUntilResult(page, { maxMs: 150000, onBonus: async () => {
+      bonusTitle = await page.locator('#bonus-card .bonus-title').innerText();
+      if (process.env.SCRATCH) await page.screenshot({ path: `${process.env.SCRATCH}/bonus.png` });
+    } });
+    if (process.env.SCRATCH) await page.screenshot({ path: `${process.env.SCRATCH}/result.png` });
     assert(await page.locator('.result-row').count() === 2, '結果の行数が 2 ではない');
-    console.log(`  (${Math.round(ms / 1000)} 秒で終了)`);
+    const rows = await page.locator('.result-row').allInnerTexts();
+    assert(rows.every((t) => t.includes('⭐')), `順位に ⭐ がない: ${rows.join(' / ')}`);
+    const text = await logText(page);
+    const spurts = text.split('\n').filter((l) => l.includes('ラストスパート'));
+    assert(spurts.length === 1 && spurts[0].startsWith('[T5]'), `ラストスパートの告知が5ターン目に1回ではない: ${spurts.join(' / ')}`);
+    const awarded = text.includes('賞:');
+    assert(awarded === (bonusTitle !== null), `ボーナスの記録 (${awarded}) と発表画面 (${bonusTitle}) が合わない`);
+    console.log(`  (${Math.round(ms / 1000)} 秒で終了、ボーナス: ${bonusTitle || 'なし'})`);
   },
 
   async oneHumanFiveCpu(page) {
-    await setup(page, { names: ['', '', '', '', '', ''], types: ['human', 'cpu', 'cpu', 'cpu', 'cpu', 'cpu'], mapSize: 11, maxTurns: 10 });
+    await setup(page, { names: ['', '', '', '', '', ''], types: ['human', 'cpu', 'cpu', 'cpu', 'cpu', 'cpu'], mapSize: 9, maxTurns: 6 });
     await playUntilResult(page, { maxMs: 150000 });
     assert(await page.locator('.result-row').count() === 6, '結果の行数が 6 ではない');
   },
 
   async doubleTapDoesNotSkip(page) {
-    await setup(page, { names: ['', '', ''], mapSize: 5, maxTurns: 10 });
+    await setup(page, { names: ['', '', ''], mapSize: 5 });
     await waitForChoice(page);
     await page.locator('.action-btn[data-action=charge]').dblclick();
     await sleep(200);
@@ -104,25 +153,25 @@ const scenarios = {
   },
 
   async timeLimitAutoCharges(page) {
-    await setup(page, { names: ['', '', '', ''], mapSize: 5, maxTurns: 10, timeLimit: 5 });
+    await setup(page, { names: ['', '', '', ''], mapSize: 5, timeLimit: 5 });
     const start = Date.now();
     let doneTurn = null;
     while (Date.now() - start < 60000) {
       const text = await logText(page);
-      const m = text.match(/\[T(\d+)\][^\n]*時間切れ/);
+      const m = text.match(/\[T(\d+)\][^\n]*じかんぎれ/);
       if (m) doneTurn = Number(m[1]);
       if (doneTurn !== null && text.includes(`--- ターン ${doneTurn + 1} ---`)) break;
       if (await coverVisible(page)) { await tapCover(page); continue; }
       await sleep(200);
     }
     const text = await logText(page);
-    assert(doneTurn !== null, '「時間切れ」が出なかった');
+    assert(doneTurn !== null, '「じかんぎれ」が出なかった');
     const heads = [...text.matchAll(/--- ターン (\d+) ---/g)].map(m => Number(m[1]));
     assert(heads.length >= 2 && heads.every((n, i) => n === i + 1), `ターン見出しが重複または欠落: ${heads.join(',')}`);
   },
 
   async emptyNameGetsDefault(page) {
-    await setup(page, { names: ['', ''], types: ['human', 'cpu'], mapSize: 5, maxTurns: 10 });
+    await setup(page, { names: ['', ''], types: ['human', 'cpu'] });
     await sleep(800);
     const info = await page.locator('#players-info').innerText();
     assert(info.includes('プレイヤー1') && info.includes('CPU2'), `既定の名前が入っていない: ${info}`);
@@ -133,7 +182,7 @@ const scenarios = {
       const p = await ctx.context.newPage();
       p.on('pageerror', (e) => ctx.errors.push(`pageerror(${label}): ${e.message}`));
       await p.setViewportSize({ width: w, height: h });
-      await setup(p, { names: ['', ''], mapSize: 7, maxTurns: 10 });
+      await setup(p, { names: ['', ''], mapSize: 7 });
       await waitForChoice(p);
       const canvas = await p.locator('#game-canvas').boundingBox();
       const panel = await p.locator('#action-panel').boundingBox();
@@ -153,7 +202,7 @@ const scenarios = {
 
   async resizeMidGame(page) {
     await page.setViewportSize({ width: 820, height: 1180 });
-    await setup(page, { names: ['', ''], mapSize: 7, maxTurns: 10 });
+    await setup(page, { names: ['', ''], mapSize: 7 });
     await sleep(600);
     await page.setViewportSize({ width: 1180, height: 820 });
     await sleep(2000);
@@ -174,7 +223,7 @@ const scenarios = {
   },
 
   async coverDoubleTapDoesNotChoose(page) {
-    await setup(page, { names: ['', '', ''], mapSize: 5, maxTurns: 10 });
+    await setup(page, { names: ['', '', ''], mapSize: 5 });
     const start = Date.now();
     while (!(await coverVisible(page))) {
       assert(Date.now() - start < 60000, '目隠し画面が出ない');
@@ -185,10 +234,10 @@ const scenarios = {
     const gb = await page.locator('.action-btn[data-action=guard]').boundingBox();
     const x1 = Math.max(cb.x, gb.x), x2 = Math.min(cb.x + cb.width, gb.x + gb.width);
     const y1 = Math.max(cb.y, gb.y), y2 = Math.min(cb.y + cb.height, gb.y + gb.height);
-    assert(x1 < x2 && y1 < y2, '「準備OK」と「ガード」が重なっていない（テストの前提が崩れた）');
+    assert(x1 < x2 && y1 < y2, '「じゅんびOK」と「まもる」が重なっていない（テストの前提が崩れた）');
     await page.mouse.dblclick((x1 + x2) / 2, (y1 + y2) / 2);
     await sleep(600);
-    assert(!(await coverVisible(page)), '「準備OK」の2度押しで行動が決まってしまった');
+    assert(!(await coverVisible(page)), '「じゅんびOK」の2度押しで行動が決まってしまった');
     assert(await enabledActions(page).count() > 0, '選択画面が開いていない');
   },
 
@@ -197,7 +246,7 @@ const scenarios = {
       const p = await ctx.context.newPage();
       p.on('pageerror', (e) => ctx.errors.push(`pageerror(${label}): ${e.message}`));
       await p.setViewportSize({ width: w, height: h });
-      await setup(p, { names: ['', '', ''], mapSize: 9, maxTurns: 10 });
+      await setup(p, { names: ['', '', '', '', '', ''], types: ['human', 'cpu', 'cpu', 'cpu', 'cpu', 'cpu'], mapSize: 5, maxTurns: 12 });
       await waitForChoice(p);
       const square = async (when) => {
         await sleep(450);
@@ -205,15 +254,14 @@ const scenarios = {
         assert(Math.abs(b.width - b.height) <= 1, `${label} ${when}: 盤面が正方形でない (${b.width}x${b.height})`);
       };
       await square('選択画面');
-      await p.locator('.action-btn[data-action=shoot]').click();
-      assert(await p.locator('#direction-pad.show').isVisible(), `${label}: 方向パッドが出ない`);
-      await square('方向パッド表示中');
+      await untilTargetPad(p);
+      await square('「だれを うつ？」表示中');
       await p.close();
     }
   },
 
   async confirmBackDuringGame(page) {
-    await setup(page, { names: ['', ''], mapSize: 7, maxTurns: 10 });
+    await setup(page, { names: ['', ''], mapSize: 7 });
     await sleep(500);
     let seen = null;
     page.on('dialog', (d) => { seen = d.type(); d.dismiss().catch(() => {}); });
@@ -235,9 +283,42 @@ const scenarios = {
     await idle.goto(BASE);
     await idle.locator('.player-name').first().click();
     assert(await closeAndWatch(idle) === null, '開始画面で離れようとしても確認が出てしまう');
-    await setup(page, { names: ['', ''], mapSize: 7, maxTurns: 10 });
+    await setup(page, { names: ['', ''], mapSize: 7 });
     await sleep(500);
     assert(await closeAndWatch(page) === 'beforeunload', '対戦中に離れようとしても確認が出ない');
+  },
+
+  // ねらえる相手が2人以上なら名前のボタンが出て、「やめる」で4つのボタンに戻る
+  async targetPadNamesTargets(page) {
+    const names = ['あか', 'みどり', 'きいろ', 'あお', 'ぴんく', 'みずいろ'];
+    await setup(page, { names, types: ['human', 'cpu', 'cpu', 'cpu', 'cpu', 'cpu'], mapSize: 5, maxTurns: 12 });
+    await untilTargetPad(page);
+    if (process.env.SCRATCH) await page.screenshot({ path: `${process.env.SCRATCH}/target-pad.png` });
+    const labels = await page.locator('.target-btn').allInnerTexts();
+    assert(labels.length >= 2, `相手のボタンが2つ以上ない: ${labels.join(',')}`);
+    assert(labels.every((t) => names.slice(1).some((n) => t.includes(n))), `ボタンに相手の名前がない: ${labels.join(',')}`);
+    assert(await page.locator('#action-buttons').isHidden(), '「だれを うつ？」のあいだも4つのボタンが見えている');
+    await page.locator('#target-cancel').click();
+    await sleep(150);
+    assert(!(await targetPadShown(page)), '「やめる」で閉じない');
+    assert(await page.locator('.action-btn[data-action=charge]').isEnabled(), '「やめる」のあと ためる が押せない');
+    await page.locator('.action-btn[data-action=shoot]').click();
+    await sleep(150);
+    await page.locator('.target-btn').first().click();
+    await sleep(300);
+    assert(await coverVisible(page), '相手を選んでも決まらない');
+  },
+
+  // 最初のターンは たま 1こ: はねかえす は押せず、理由が書いてある
+  async disabledButtonsExplain(page) {
+    await setup(page, { names: ['', ''] });
+    await waitForChoice(page);
+    if (process.env.SCRATCH) await page.screenshot({ path: `${process.env.SCRATCH}/choice.png` });
+    const reflect = page.locator('.action-btn[data-action=reflect]');
+    assert(await reflect.isDisabled(), 'たま 1こ なのに はねかえす が押せる');
+    assert((await reflect.locator('.action-note').innerText()).includes('たまが たりない'), 'はねかえす に理由が出ていない');
+    assert(await page.locator('.action-btn[data-action=shoot]').isEnabled(), 'たま 1こ なのに うつ が押せない');
+    assert((await page.locator('#ammo-display').innerText()) === '●○○', 'たまの表示が ●○○ ではない');
   },
 };
 
