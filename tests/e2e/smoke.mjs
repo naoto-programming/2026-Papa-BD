@@ -254,6 +254,7 @@ for (const name of names) {
   const errors = [];
   page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
+  page.on('response', (r) => { if (r.status() >= 400) errors.push(`http ${r.status()}: ${r.url()}`); });
   try {
     await scenarios[name](page, { errors, context, browser });
     assert(errors.length === 0, errors.join(' | '));
