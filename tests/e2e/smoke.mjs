@@ -127,6 +127,68 @@ const scenarios = {
     const info = await page.locator('#players-info').innerText();
     assert(info.includes('プレイヤー1') && info.includes('CPU2'), `既定の名前が入っていない: ${info}`);
   },
+
+  async layoutPortraitLandscape(page, ctx) {
+    for (const [label, w, h] of [['portrait', 820, 1180], ['landscape', 1180, 820]]) {
+      const p = await ctx.context.newPage();
+      p.on('pageerror', (e) => ctx.errors.push(`pageerror(${label}): ${e.message}`));
+      await p.setViewportSize({ width: w, height: h });
+      await setup(p, { names: ['', ''], mapSize: 7, maxTurns: 10 });
+      await waitForChoice(p);
+      const canvas = await p.locator('#game-canvas').boundingBox();
+      const panel = await p.locator('#action-panel').boundingBox();
+      const m = await p.evaluate(() => ({ sw: document.scrollingElement.scrollWidth, iw: innerWidth, ih: innerHeight,
+        logShown: getComputedStyle(document.getElementById('right-panel')).display !== 'none' }));
+      if (process.env.SCRATCH) await p.screenshot({ path: `${process.env.SCRATCH}/${label}.png` });
+      assert(canvas.width >= 300, `${label}: 盤面が小さすぎる (${canvas.width}px)`);
+      assert(m.sw <= m.iw, `${label}: 横にはみ出している (${m.sw} > ${m.iw})`);
+      assert(panel.y >= 0 && panel.y + panel.height <= m.ih + 1, `${label}: 行動パネルが画面からはみ出している`);
+      if (label === 'portrait') {
+        assert(canvas.width >= 0.75 * m.iw, `portrait: 盤面が画面幅の 75% 未満 (${canvas.width}/${m.iw})`);
+        assert(!m.logShown, 'portrait: ログが表示されたまま');
+      }
+      await p.close();
+    }
+  },
+
+  async resizeMidGame(page) {
+    await page.setViewportSize({ width: 820, height: 1180 });
+    await setup(page, { names: ['', ''], mapSize: 7, maxTurns: 10 });
+    await sleep(600);
+    await page.setViewportSize({ width: 1180, height: 820 });
+    await sleep(2000);
+    const canvas = await page.locator('#game-canvas').boundingBox();
+    const box = await page.locator('#game-container').boundingBox();
+    assert(canvas.width <= box.width + 1 && canvas.height <= box.height + 1, `盤面が枠からはみ出している (${canvas.width}x${canvas.height} > ${box.width}x${box.height})`);
+  },
+
+  async tabletMeta(page) {
+    await page.goto(BASE);
+    const r = await page.evaluate(() => ({
+      apple: !!document.querySelector('meta[name="apple-mobile-web-app-capable"][content="yes"]'),
+      mobile: !!document.querySelector('meta[name="mobile-web-app-capable"][content="yes"]'),
+      overscroll: getComputedStyle(document.documentElement).overscrollBehaviorY,
+    }));
+    assert(r.apple && r.mobile, 'ホーム画面用の meta タグがない');
+    assert(r.overscroll === 'none', `overscroll-behavior が none ではない (${r.overscroll})`);
+  },
+
+  async confirmLeaveDuringGame(page, ctx) {
+    const closeAndWatch = async (p) => {
+      let seen = null;
+      p.on('dialog', (d) => { seen = d.type(); d.accept().catch(() => {}); });
+      await p.close({ runBeforeUnload: true });
+      await sleep(1000);
+      return seen;
+    };
+    const idle = await ctx.context.newPage();
+    await idle.goto(BASE);
+    await idle.locator('.player-name').first().click();
+    assert(await closeAndWatch(idle) === null, '開始画面で離れようとしても確認が出てしまう');
+    await setup(page, { names: ['', ''], mapSize: 7, maxTurns: 10 });
+    await sleep(500);
+    assert(await closeAndWatch(page) === 'beforeunload', '対戦中に離れようとしても確認が出ない');
+  },
 };
 
 // ==================== 実行 ====================

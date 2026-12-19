@@ -49,6 +49,12 @@ class GameApp {
     document.querySelectorAll('.action-btn').forEach((btn) => btn.addEventListener('click', () => this.onActionButton(btn.dataset.action)));
     document.querySelectorAll('.dir-btn').forEach((btn) => btn.addEventListener('click', () => this.onDirButton(btn.dataset.dir)));
     window.addEventListener('resize', () => this.renderer.resize());
+    // 対戦中にページを離れようとしたら確認を出す（引っぱって再読み込み・スワイプで戻る対策）
+    window.addEventListener('beforeunload', (e) => {
+      if (!this.inGame) return;
+      e.preventDefault();
+      e.returnValue = '';
+    });
   }
 
   // ==================== 開始画面 ====================
@@ -355,9 +361,11 @@ class GameApp {
       dot.style.background = playerColor(id);
       nameRow.append(dot, el('span', '', p.name + (p.isCPU ? ' 🤖' : '')));
       const stats = el('div', 'player-info-stats');
-      for (const [label, value] of [['⚡ MP', `${p.mp}/10`], ['🔥 ST', `${p.stamina}/10`], ['★ スコア', String(p.score)]]) {
-        const line = el('div', 'stat-line');
-        line.append(el('span', 'stat-label', label), el('span', 'stat-value', value));
+      for (const [cls, icon, word, value] of [['mp', '⚡', 'MP', `${p.mp}/10`], ['st', '🔥', 'ST', `${p.stamina}/10`], ['score', '★', 'スコア', String(p.score)]]) {
+        const line = el('div', `stat-line ${cls}`);
+        const label = el('span', 'stat-label');
+        label.append(el('span', '', icon), el('span', 'stat-word', ` ${word}`));
+        line.append(label, el('span', 'stat-value', value));
         stats.append(line);
       }
       item.append(nameRow, stats);

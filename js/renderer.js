@@ -267,9 +267,37 @@ class GameRenderer {
     ctx.fillStyle = 'rgba(255,255,255,0.25)'; ctx.beginPath(); ctx.arc(cx - radius * 0.25, cy - radius * 0.25, radius * 0.4, 0, Math.PI * 2); ctx.fill();
     ctx.strokeStyle = isFocus ? '#fff' : (player.isCPU ? 'rgba(255,255,255,0.4)' : 'rgba(255,255,255,0.7)'); ctx.lineWidth = isFocus ? 3 : 1.5;
     ctx.beginPath(); ctx.arc(cx, cy, radius, 0, Math.PI * 2); ctx.stroke();
-    const shortName = player.name.length > 3 ? player.name.slice(0, 3) : player.name;
-    ctx.fillStyle = '#fff'; ctx.font = `bold ${Math.max(9, cs * 0.22)}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(shortName, cx, cy + radius + 11);
+    const label = this.labelFor(ctx, player.name);
+    ctx.fillStyle = '#fff'; ctx.font = `bold ${label.size}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(label.text, cx, cy + radius + 11);
+  }
+
+  // 駒の下の名前。マスの幅に収まるよう文字を小さくし、計算結果はマスの大きさごとに覚えておく
+  labelFor(ctx, name) {
+    const cs = this.cellSize;
+    const key = `${cs}|${name}`;
+    if (!this.labelCache || this.labelCache.cs !== cs) this.labelCache = { cs, map: new Map() };
+    let label = this.labelCache.map.get(key);
+    if (!label) {
+      const measure = (text, size) => { ctx.font = `bold ${size}px sans-serif`; return ctx.measureText(text).width; };
+      label = GameRenderer.fitLabel(name, cs * 0.96, measure, Math.max(9, cs * 0.22), 8);
+      this.labelCache.map.set(key, label);
+    }
+    return label;
+  }
+
+  // 名前全体が maxWidth に収まる最大の文字サイズを探す。最小サイズでも入らなければ、
+  // 最後の1文字を残して真ん中を「…」で省略する（「プレイヤー1」と「プレイヤー2」を区別できるように）。
+  static fitLabel(text, maxWidth, measure, maxSize, minSize) {
+    for (let size = Math.floor(maxSize); size >= minSize; size--) {
+      if (measure(text, size) <= maxWidth) return { text, size };
+    }
+    const chars = [...text];
+    for (let k = chars.length - 2; k >= 1; k--) {
+      const t = chars.slice(0, k).join('') + '…' + chars[chars.length - 1];
+      if (measure(t, minSize) <= maxWidth) return { text: t, size: minSize };
+    }
+    return { text: chars[0], size: minSize };
   }
 
   drawMoveArrows(ctx, now) {
@@ -601,3 +629,5 @@ GameRenderer.BULLET_FADE_MS = 200;     // 弾が止まってから消えるま�
 GameRenderer.FX = { particle: 650, guard: 500, reflect: 500, charge: 500, damage: 400, hit: 680 };
 GameRenderer.ACTION_ICONS = { charge: '🔋', shoot: '🔫', guard: '🛡️', reflect: '🔁' };
 GameRenderer.DIR_ARROWS = { up: '↑', down: '↓', left: '←', right: '→' };
+
+if (typeof module !== 'undefined' && module.exports) module.exports = { GameRenderer };

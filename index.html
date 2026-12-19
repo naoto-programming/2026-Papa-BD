@@ -3,14 +3,20 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover">
-<title>Grid Battle - P2P対戦</title>
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Grid Battle">
+<meta name="theme-color" content="#0a0a0f">
+<title>Grid Battle - みんなで対戦</title>
 <style>
   *{margin:0;padding:0;box-sizing:border-box}
+  html,body{overscroll-behavior:none}
   body{background:#0a0a0f;color:#e0e0e0;font-family:system-ui,-apple-system,sans-serif;overflow:hidden;touch-action:none;height:100dvh;font-size:16px}
   #app{width:100vw;height:100dvh;display:flex;flex-direction:column}
 
   /* ヘッダー */
-  #header{background:#12121a;padding:10px 16px;display:flex;justify-content:space-between;align-items:center;border-bottom:2px solid #1e1e2e;flex-shrink:0;min-height:50px}
+  #header{background:#12121a;padding:max(10px, env(safe-area-inset-top)) 16px 10px;display:flex;justify-content:space-between;align-items:center;border-bottom:2px solid #1e1e2e;flex-shrink:0;min-height:50px}
   #header h1{font-size:24px;color:#ff4757;font-weight:800}
   #turn-info{font-size:16px;color:#888;font-weight:600}
   #timer{font-size:32px;font-weight:900;color:#ff4757;font-variant-numeric:tabular-nums;min-width:80px;text-align:right}
@@ -145,6 +151,21 @@
   .dir-btn.has-target{border-color:#2ed573;color:#2ed573;box-shadow:0 0 12px rgba(46,213,115,.45)}
   #chooser-name{font-weight:800;font-size:16px}
   #timer.no-limit{visibility:hidden}
+
+  /* 縦持ち: 盤面を大きく。プレイヤー情報は上に横並びの小さなチップ、ログは隠す */
+  @media (orientation: portrait) {
+    #main-area{flex-direction:column;gap:6px;padding:6px}
+    #left-panel{width:auto;padding:6px;overflow-x:auto;overflow-y:hidden;flex-shrink:0}
+    #players-info{display:flex;gap:6px}
+    #players-info .player-info-item{margin:0;padding:6px 8px;flex:1 1 0;min-width:0}
+    #players-info .player-info-name{font-size:13px;margin-bottom:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    #players-info .player-info-stats{font-size:12px;line-height:1.4;display:flex;gap:8px;white-space:nowrap}
+    #players-info .stat-line{margin:0;gap:2px}
+    #players-info .stat-line.st{display:none}
+    #players-info .stat-word{display:none}
+    #players-info .stat-value{font-size:13px}
+    #right-panel{display:none}
+  }
 </style>
 </head>
 <body>
