@@ -256,11 +256,12 @@ class GameManager {
     if (mapSize <= 5) return 5;
     return mapSize >= 9 ? 6 : 4;
   }
-  // ⭐ が足りない分を、駒も ⭐ もないマスに置く。置いたマスを返す。
-  placeStars(rng) {
+  // ⭐ が足りない分を、駒も ⭐ もないマスに置く（exclude のマスにも置かない）。置いたマスを返す。
+  placeStars(rng, exclude = []) {
     const want = GameManager.starCountFor(this.mapSize) - this.stars.length;
     if (want <= 0) return [];
     const taken = new Set([...this.players.values()].map(p => `${p.pos.x},${p.pos.y}`));
+    for (const c of exclude) taken.add(`${c.x},${c.y}`);
     for (const st of this.stars) taken.add(`${st.x},${st.y}`);
     const free = [];
     for (let y = 0; y < this.mapSize; y++) for (let x = 0; x < this.mapSize; x++) if (!taken.has(`${x},${y}`)) free.push({ x, y });
@@ -289,7 +290,8 @@ class GameManager {
         pickups.push({ id, pos: { ...c }, points });
       }
     }
-    const spawned = this.placeStars(new SeededRandom(`${this.seed}_${this.currentTurn}_stars`));
+    // 拾ったマスにすぐ新しい ⭐ が出ると、拾っていないように見えるので避ける
+    const spawned = this.placeStars(new SeededRandom(`${this.seed}_${this.currentTurn}_stars`), pickups.map(k => k.pos));
     return { pickups, spawned };
   }
   // ボーナス⭐発表の賞と、もらう人

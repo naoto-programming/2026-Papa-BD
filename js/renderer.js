@@ -31,6 +31,13 @@ class GameRenderer {
   // ---------- ループと Promise ----------
   start() {
     if (this.rafId !== null) return;
+    // アプリを切り替えて戻ったとき、iPad は描いた盤を消していることがあるので、次のフレームで必ず描く
+    if (!this.redrawHooked && typeof document !== 'undefined') {
+      this.redrawHooked = true;
+      const again = () => { this.lastSig = null; };
+      document.addEventListener('visibilitychange', again);
+      window.addEventListener('pageshow', again);
+    }
     const loop = () => { this.rafId = requestAnimationFrame(loop); if (this.needsFrame(performance.now())) this.draw(); };
     this.rafId = requestAnimationFrame(loop);
   }

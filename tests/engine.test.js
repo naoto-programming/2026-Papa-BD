@@ -344,6 +344,19 @@ test('stars refill and never sit on a player or another star', () => {
   }
 });
 
+test('a new star never appears where one was just picked up', () => {
+  for (let s = 0; s < 100; s++) {
+    const g = makeGame([{ pos: { x: 0, y: 0 } }, { pos: { x: 4, y: 4 } }], 5);
+    g.seed = 'again' + s;
+    g.stars = [{ x: 1, y: 0 }, { x: 0, y: 4 }, { x: 4, y: 0 }, { x: 2, y: 2 }, { x: 3, y: 3 }];
+    const prev = positions(g);
+    g.applyMoves(new Map([['p0', { dir: 'right', dist: 2 }]]));
+    const { pickups, spawned } = g.collectStars(prev);
+    assert.equal(pickups.length, 1);
+    assert.ok(!spawned.some(c => c.x === 1 && c.y === 0), `seed again${s}: refilled on the cell just picked up`);
+  }
+});
+
 test('bonus awards go to the most, share ties and skip zeros', () => {
   const g = makeGame([0, 1, 2].map(x => ({ pos: { x, y: 0 } })));
   const set = (id, o) => Object.assign(g.players.get(id), o);

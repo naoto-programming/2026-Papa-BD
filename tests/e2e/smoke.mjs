@@ -72,6 +72,24 @@ async function playUntilResult(page, { maxMs = 150000, onBonus = null } = {}) {
   throw new Error(`${maxMs}ms 以内に結果画面にたどり着かない`);
 }
 
+// 結果画面（ボーナス発表か順位）が出るまで遊ぶ。うてるときは うつ を選ぶ（うちまくり賞が出るように）
+async function playUntilOverlay(page, maxMs = 150000) {
+  const start = Date.now();
+  while (Date.now() - start < maxMs) {
+    if (await page.locator('#result-overlay').isVisible()) return;
+    if (await coverVisible(page)) { await tapCover(page); continue; }
+    if (await targetPadShown(page)) { await sleep(450); await page.locator('.target-btn').first().click({ timeout: 1000 }).catch(() => {}); continue; }
+    if (await enabledActions(page).count() > 0) {
+      const shoot = page.locator('.action-btn[data-action=shoot]:not([disabled])');
+      await (await shoot.count() ? shoot : page.locator('.action-btn[data-action=charge]')).click({ timeout: 1000 }).catch(() => {});
+      await sleep(150);
+      continue;
+    }
+    await sleep(150);
+  }
+  throw new Error(`${maxMs}ms 以内に結果画面が出ない`);
+}
+
 // 目隠し画面を進めて、最初に選択画面（押せる行動ボタン）が出るまで待つ
 async function waitForChoice(page, maxMs = 60000) {
   const start = Date.now();
@@ -298,15 +316,94 @@ const scenarios = {
     assert(labels.length >= 2, `相手のボタンが2つ以上ない: ${labels.join(',')}`);
     assert(labels.every((t) => names.slice(1).some((n) => t.includes(n))), `ボタンに相手の名前がない: ${labels.join(',')}`);
     assert(await page.locator('#action-buttons').isHidden(), '「だれを うつ？」のあいだも4つのボタンが見えている');
+    await sleep(450); // 出た直後は2度押し対策で反応しない
     await page.locator('#target-cancel').click();
     await sleep(150);
     assert(!(await targetPadShown(page)), '「やめる」で閉じない');
     assert(await page.locator('.action-btn[data-action=charge]').isEnabled(), '「やめる」のあと ためる が押せない');
+    await sleep(450);
     await page.locator('.action-btn[data-action=shoot]').click();
-    await sleep(150);
+    await sleep(450);
     await page.locator('.target-btn').first().click();
     await sleep(300);
     assert(await coverVisible(page), '相手を選んでも決まらない');
+  },
+
+  // ボーナス発表の最後「けっかを 見る」を2度押ししても、順位が見えたまま（次の試合が始まらない）
+  async bonusDoubleTapShowsRanking(page) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await setup(page, { names: ['', ''], maxTurns: 6 });
+      await playUntilOverlay(page);
+      if (!(await page.locator('#bonus-stage').isVisible())) continue; // 賞なしの試合だった
+      while ((await page.locator('#bonus-next-btn').innerText()) !== 'けっかを 見る') { await sleep(450); await page.click('#bonus-next-btn'); }
+      await sleep(450);
+      // 1回目で順位が出たあと、同じボタンの上で次のボタンと重なる場所を2回目として押す
+      const second = await page.evaluate(() => {
+        const btn = document.getElementById('bonus-next-btn');
+        const r = btn.getBoundingClientRect();
+        btn.click();
+        for (let y = r.top + 2; y < r.bottom - 1; y += 3) {
+          for (const x of [r.left + 4, r.left + r.width / 2, r.right - 4]) {
+            const t = document.elementFromPoint(x, y);
+            if (t && (t.id === 'replay-btn' || t.id === 'back-to-setup-btn')) { t.click(); return t.id; }
+          }
+        }
+        return null;
+      });
+      assert(second !== null, 'テストの前提が崩れた: 「けっかを 見る」と次のボタンが重なっていない');
+      await sleep(600);
+      assert(await page.locator('#final-stage').isVisible(), '2度押しで順位が見えなくなった');
+      assert(await page.locator('#setup-overlay').isHidden(), '2度押しで設定画面に戻ってしまった');
+      assert((await page.locator('#turn-info').innerText()).startsWith('ターン 6'), '2度押しで次の試合が始まってしまった');
+      return;
+    }
+    throw new Error('3試合やってもボーナス発表が出なかった');
+  },
+
+  // ねらえる相手が2人以上のとき、「うつ」の2度押しで相手が勝手に決まらない。
+  // 「やめる」の2度押しで、下にある行動ボタンが押されない。
+  async shootDoubleTapOpensPad(page) {
+    await setup(page, { names: ['', '', '', '', '', ''], types: ['human', 'cpu', 'cpu', 'cpu', 'cpu', 'cpu'], mapSize: 5, maxTurns: 12 });
+    await untilTargetPad(page);
+    await sleep(450);
+    await page.locator('#target-cancel').click();
+    await sleep(450);
+    const shoot = page.locator('.action-btn[data-action=shoot]');
+    const boxes = await page.locator('.action-btn').evaluateAll((els) => els.map((e) => { const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; }));
+    await shoot.dblclick();
+    await sleep(300);
+    assert(!(await coverVisible(page)), 'うつ の2度押しで相手が勝手に決まった');
+    assert(await targetPadShown(page), 'うつ の2度押しで「だれを うつ？」が閉じた');
+    await sleep(450);
+    const cb = await page.locator('#target-cancel').boundingBox();
+    const hit = boxes.map((b) => ({ x1: Math.max(b.x, cb.x), x2: Math.min(b.x + b.w, cb.x + cb.width), y1: Math.max(b.y, cb.y), y2: Math.min(b.y + b.h, cb.y + cb.height) }))
+      .find((o) => o.x1 < o.x2 && o.y1 < o.y2);
+    const at = hit ? { x: (hit.x1 + hit.x2) / 2, y: (hit.y1 + hit.y2) / 2 } : { x: cb.x + cb.width / 2, y: cb.y + cb.height / 2 };
+    await page.mouse.dblclick(at.x, at.y);
+    await sleep(300);
+    assert(!(await targetPadShown(page)), '「やめる」で閉じない');
+    assert(!(await coverVisible(page)), '「やめる」の2度押しで行動が決まってしまった');
+  },
+
+  // アプリを切り替えて戻ったら（visibilitychange）、何も動いていなくても盤を描き直す
+  async redrawAfterVisibilityChange(page) {
+    await page.goto(BASE);
+    await sleep(500);
+    const alpha = () => page.evaluate(() => {
+      const c = document.getElementById('game-canvas');
+      return c.getContext('2d').getImageData(Math.floor(c.width / 2), Math.floor(c.height / 2), 1, 1).data[3];
+    });
+    assert(await alpha() > 0, '最初から盤が描かれていない');
+    await page.evaluate(() => {
+      const c = document.getElementById('game-canvas');
+      const ctx = c.getContext('2d');
+      ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, c.width, c.height); ctx.restore();
+    });
+    await sleep(300);
+    assert(await alpha() === 0, 'テストの前提が崩れた: 止まっているのに毎フレーム描いている');
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await sleep(300);
+    assert(await alpha() > 0, 'アプリに戻っても盤が描き直されない');
   },
 
   // 最初のターンは たま 1こ: はねかえす は押せず、理由が書いてある

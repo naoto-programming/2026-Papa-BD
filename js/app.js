@@ -39,6 +39,9 @@ class GameApp {
     this.bannerTimer = null;
     this.historyTrap = false;
     this.bonusStep = null;
+    this.finalShownAt = 0;      // 順位が出た時刻（「けっかを 見る」の2度押し対策）
+    this.padShownAt = 0;        // 「だれを うつ？」が出た時刻（「うつ」の2度押し対策）
+    this.actionGuardUntil = 0;  // 「やめる」の2度押しが下の行動ボタンに当たらないように
     this.setupEventListeners();
     this.addPlayerRow('human');
     this.addPlayerRow('human');
@@ -48,14 +51,20 @@ class GameApp {
   setupEventListeners() {
     document.getElementById('add-player-btn').addEventListener('click', () => this.addPlayerRow('human'));
     document.getElementById('start-btn').addEventListener('click', () => this.startGame(this.readSetup()));
-    document.getElementById('replay-btn').addEventListener('click', () => this.startGame(this.lastSetup));
+    const finalReady = () => performance.now() - this.finalShownAt >= COVER_GUARD_MS;
+    document.getElementById('replay-btn').addEventListener('click', () => { if (finalReady()) this.startGame(this.lastSetup); });
     document.getElementById('back-to-setup-btn').addEventListener('click', () => {
+      if (!finalReady()) return;
       document.getElementById('result-overlay').classList.add('hidden');
       document.getElementById('setup-overlay').classList.remove('hidden');
     });
     document.getElementById('bonus-next-btn').addEventListener('click', () => { if (this.bonusStep) this.bonusStep(); });
     document.querySelectorAll('.action-btn').forEach((btn) => btn.addEventListener('click', () => this.onActionButton(btn.dataset.action)));
-    document.getElementById('target-cancel').addEventListener('click', () => this.hideTargetPad());
+    document.getElementById('target-cancel').addEventListener('click', () => {
+      if (!this.padReady()) return;
+      this.hideTargetPad();
+      this.actionGuardUntil = performance.now() + COVER_GUARD_MS;
+    });
     window.addEventListener('resize', () => this.renderer.resize());
     if (typeof ResizeObserver !== 'undefined') {
       new ResizeObserver(() => this.renderer.resize()).observe(document.getElementById('game-container'));
@@ -333,7 +342,7 @@ class GameApp {
 
   onActionButton(action) {
     const c = this.currentChoice;
-    if (!c || !this.game.canUse(c.playerId, action).ok) return;
+    if (!c || performance.now() < this.actionGuardUntil || !this.game.canUse(c.playerId, action).ok) return;
     if (action === 'shoot') {
       const targets = this.game.getAlignedOpponents(c.playerId);
       if (targets.length === 1) c.finish({ type: 'shoot', direction: targets[0].dir }, false);
@@ -355,13 +364,17 @@ class GameApp {
       btn.style.borderColor = playerColor(t.id);
       btn.addEventListener('click', () => {
         const c = this.currentChoice;
-        if (c) c.finish({ type: 'shoot', direction: t.dir }, false);
+        if (c && this.padReady()) c.finish({ type: 'shoot', direction: t.dir }, false);
       });
       box.append(btn);
     }
     document.getElementById('action-panel').classList.add('targeting');
     document.getElementById('target-pad').classList.add('show');
+    this.padShownAt = performance.now();
   }
+
+  // 「だれを うつ？」は出た直後の2度押しに反応しない（「うつ」と同じ場所に相手のボタンが出るため）
+  padReady() { return performance.now() - this.padShownAt >= COVER_GUARD_MS; }
 
   hideTargetPad() {
     document.getElementById('action-panel').classList.remove('targeting');
@@ -501,6 +514,7 @@ class GameApp {
       this.bonusStep = null;
       bonus.classList.add('hidden');
       final.classList.remove('hidden');
+      this.finalShownAt = performance.now();
       this.updatePlayerInfo();
     };
     if (awards.length === 0) { showFinal(); return; }
