@@ -7,6 +7,14 @@ const START_AMMO = 1;
 const ACTION_COSTS = { charge: 0, shoot: 1, guard: 0, reflect: 2 };
 // 最後のこのターン数は、手に入る ⭐ が2倍（ラストスパート）
 const LAST_SPURT_TURNS = 2;
+// 移動を選び直して「人間の誰かが一直線に並ぶ」ようにする回数の上限
+const SHOWDOWN_TRIES = 12;
+// ボーナス⭐発表の賞（同点は全員、数が0の賞は出さない）
+const BONUS_AWARDS = [
+  { key: 'shots', stat: 'shotCount', emoji: '🔫', title: 'うちまくり賞', desc: 'いちばん たくさん うった' },
+  { key: 'blocks', stat: 'blockCount', emoji: '🛡️', title: 'まもり名人賞', desc: 'いちばん たくさん たまを ふせいだ' },
+  { key: 'hits', stat: 'hitCount', emoji: '😵', title: 'ドンマイ賞', desc: 'いちばん たくさん あてられた' },
+];
 // CPU が一直線上に相手がいるときに行動を選ぶ重み（強さ別）
 const CPU_WEIGHTS = {
   easy:   { charge: 0.40, shoot: 0.30, guard: 0.20, reflect: 0.10 },
@@ -218,6 +226,7 @@ class GameManager {
     this.turnResults = [];
     this.cpuDifficulty = 'normal';
     this.seed = null;
+    this.stars = [];
   }
   // playerDefs: [{ name, isCPU }]、options: { difficulty, maxTurns, seed }
   setupGame(playerDefs, mapSize, options = {}) {
@@ -238,6 +247,67 @@ class GameManager {
         hitCount: 0, shotCount: 0, landedCount: 0, blockCount: 0, pickupCount: 0, guardedLastTurn: false,
       });
     });
+    this.stars = [];
+    this.placeStars(new SeededRandom(this.seed + '_stars'));
+  }
+  // 盤の ⭐ の数。拾われる数は動く駒の数で決まるので、2人で使う 5×5 だけ多めにする。
+  // 1ターンに拾われるのは 2人 約0.27こ〜6人 約0.46こ（おまかせの盤、8ターン×300試合で計測）
+  static starCountFor(mapSize) {
+    if (mapSize <= 5) return 5;
+    return mapSize >= 9 ? 6 : 4;
+  }
+  // ⭐ が足りない分を、駒も ⭐ もないマスに置く。置いたマスを返す。
+  placeStars(rng) {
+    const want = GameManager.starCountFor(this.mapSize) - this.stars.length;
+    if (want <= 0) return [];
+    const taken = new Set([...this.players.values()].map(p => `${p.pos.x},${p.pos.y}`));
+    for (const st of this.stars) taken.add(`${st.x},${st.y}`);
+    const free = [];
+    for (let y = 0; y < this.mapSize; y++) for (let x = 0; x < this.mapSize; x++) if (!taken.has(`${x},${y}`)) free.push({ x, y });
+    const spawned = rng.shuffle(free).slice(0, want);
+    this.stars.push(...spawned);
+    return spawned;
+  }
+  // 移動で通ったマス・止まったマスの ⭐ を拾う（同じ ⭐ を複数人が通ったら席順で先の人）。
+  // そのあと ⭐ を補充する。prev は移動前の位置。
+  collectStars(prev) {
+    const points = this.pointMultiplier();
+    const pickups = [];
+    for (const [id, p] of this.players) {
+      const from = prev.get(id);
+      if (!from) continue;
+      const dx = Math.sign(p.pos.x - from.x), dy = Math.sign(p.pos.y - from.y);
+      const steps = Math.abs(p.pos.x - from.x) + Math.abs(p.pos.y - from.y);
+      let c = { x: from.x, y: from.y };
+      for (let i = 0; i < steps; i++) {
+        c = { x: c.x + dx, y: c.y + dy };
+        const k = this.stars.findIndex(st => st.x === c.x && st.y === c.y);
+        if (k < 0) continue;
+        this.stars.splice(k, 1);
+        p.score += points;
+        p.pickupCount++;
+        pickups.push({ id, pos: { ...c }, points });
+      }
+    }
+    const spawned = this.placeStars(new SeededRandom(`${this.seed}_${this.currentTurn}_stars`));
+    return { pickups, spawned };
+  }
+  // ボーナス⭐発表の賞と、もらう人
+  getBonusAwards() {
+    const ps = [...this.players.values()];
+    const awards = [];
+    for (const d of BONUS_AWARDS) {
+      const value = Math.max(0, ...ps.map(p => p[d.stat]));
+      if (value === 0) continue;
+      awards.push({ key: d.key, emoji: d.emoji, title: d.title, desc: d.desc, value, winners: ps.filter(p => p[d.stat] === value).map(p => p.id) });
+    }
+    return awards;
+  }
+  // 賞ごとに、もらう人へ ⭐+1。賞の一覧を返す（試合の最後に1回だけ呼ぶ）
+  applyBonusAwards() {
+    const awards = this.getBonusAwards();
+    for (const a of awards) for (const id of a.winners) this.players.get(id).score += 1;
+    return awards;
   }
   // 移動を1回だけ適用する。実際に動いた人の移動先を返す。
   applyMoves(moves) {
@@ -280,13 +350,13 @@ class GameManager {
     return sorted.map(player => ({ player, rank: 1 + sorted.filter(p => p.score > player.score).length }));
   }
   // 上下左右それぞれで、弾が最初に当たる相手を1人ずつ返す（DIRECTIONS の順）
-  getAlignedOpponents(playerId) {
-    const me = this.players.get(playerId);
+  getAlignedOpponents(playerId, players = this.players) {
+    const me = players.get(playerId);
     const result = [];
     for (const dir of DIRECTIONS) {
       const v = DIR_VEC[dir];
       let best = null;
-      for (const [id, p] of this.players) {
+      for (const [id, p] of players) {
         if (id === playerId) continue;
         const dx = p.pos.x - me.pos.x, dy = p.pos.y - me.pos.y;
         let dist;
@@ -311,10 +381,29 @@ class GameManager {
     return (dist === 2 && (x < 0 || x >= this.mapSize || y < 0 || y >= this.mapSize)) ? 1 : dist;
   }
 
+  // 全員分の移動を決める。人間の誰かが一直線に並ぶ移動になるまで、乱数を変えて選び直す
+  // （1回目は今までと同じ乱数。SHOWDOWN_TRIES 回でだめなら1回目の移動にする）。
   computeAutoMoves() {
+    const base = (this.seed || '') + '_' + this.currentTurn + '_allmoves';
+    let first = null;
+    for (let k = 0; k < SHOWDOWN_TRIES; k++) {
+      const moves = this.planMoves(new SeededRandom(k === 0 ? base : `${base}_${k}`));
+      if (!first) first = moves;
+      if (this.hasShowdownAfter(moves)) return moves;
+    }
+    return first;
+  }
+  // moves を適用したとき、人間（いなければ誰か）が一直線に並ぶか。盤は変えない。
+  hasShowdownAfter(moves) {
+    const clone = new Map([...this.players].map(([id, p]) => [id, { ...p, pos: { ...p.pos } }]));
+    new TurnResolver(clone, this.mapSize).resolveAutoMoves(moves);
+    const humans = [...clone.values()].filter(p => !p.isCPU);
+    const pool = humans.length ? humans : [...clone.values()];
+    return pool.some(p => this.getAlignedOpponents(p.id, clone).length > 0);
+  }
+  planMoves(rng) {
     // 全プレイヤー分の移動を一括で決める（3ターン周期：1,2はランダム、3は近づく）
     const moves = new Map();
-    const rng = new SeededRandom((this.seed || '') + '_' + this.currentTurn + '_allmoves');
     const dirCounts = { up: 0, down: 0, left: 0, right: 0 };
 
     // 周期判定：this.currentTurn は 0 始まり。ユーザーの指定に合わせるため、

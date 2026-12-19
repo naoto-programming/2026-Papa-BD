@@ -259,6 +259,123 @@ test('mapSizeFor picks the board size from the number of players', () => {
   assert.deepEqual([2, 3, 4, 5, 6].map(n => GameManager.mapSizeFor(n)), [5, 6, 6, 7, 7]);
 });
 
+// ==================== パーティ版の仕掛け ====================
+const humans = (n) => Array.from({ length: n }, (_, i) => ({ name: `P${i}`, isCPU: false }));
+const positions = (g) => new Map([...g.players].map(([id, p]) => [id, { ...p.pos }]));
+
+test('computeAutoMoves gives a human a showdown almost every turn', () => {
+  let turns = 0, showdown = 0;
+  for (let s = 0; s < 100; s++) {
+    const g = new GameManager();
+    g.setupGame(humans(2), 5, { seed: 'sd' + s, maxTurns: 8 });
+    for (let t = 0; t < 8; t++) {
+      g.applyMoves(g.computeAutoMoves());
+      turns++;
+      if ([...g.players.keys()].some(id => g.getAlignedOpponents(id).length > 0)) showdown++;
+      g.currentTurn++;
+    }
+  }
+  assert.ok(showdown / turns >= 0.95, `${showdown}/${turns}`);
+});
+
+test('computeAutoMoves is deterministic for a seed', () => {
+  const run = () => { const g = new GameManager(); g.setupGame(humans(3), 6, { seed: 'det' }); return [...g.computeAutoMoves()]; };
+  assert.deepEqual(run(), run());
+});
+
+test('setupGame places stars on empty, distinct cells', () => {
+  for (let s = 0; s < 30; s++) {
+    const g = new GameManager();
+    g.setupGame(humans(6), 5, { seed: 'st' + s });
+    const occupied = new Set([...g.players.values()].map(p => key(p.pos)));
+    const cells = g.stars.map(key);
+    assert.equal(cells.length, GameManager.starCountFor(5));
+    assert.equal(new Set(cells).size, cells.length);
+    assert.ok(cells.every(c => !occupied.has(c)), `seed st${s}`);
+  }
+});
+
+test('walking over or landing on a star picks it up', () => {
+  const g = makeGame([{ pos: { x: 0, y: 0 } }, { pos: { x: 4, y: 4 } }], 5);
+  g.stars = [{ x: 1, y: 0 }, { x: 4, y: 3 }];
+  const prev = positions(g);
+  g.applyMoves(new Map([['p0', { dir: 'right', dist: 2 }], ['p1', { dir: 'up', dist: 1 }]]));
+  const { pickups } = g.collectStars(prev);
+  assert.deepEqual(pickups.map(k => [k.id, k.pos.x, k.pos.y, k.points]), [['p0', 1, 0, 1], ['p1', 4, 3, 1]]);
+  assert.deepEqual([g.players.get('p0').score, g.players.get('p0').pickupCount], [1, 1]);
+});
+
+test('stars are worth double in the last spurt', () => {
+  const g = makeGame([{ pos: { x: 0, y: 0 } }, { pos: { x: 4, y: 4 } }], 5);
+  g.maxTurns = 8; g.currentTurn = 7;
+  g.stars = [{ x: 0, y: 1 }];
+  const prev = positions(g);
+  g.applyMoves(new Map([['p0', { dir: 'down', dist: 1 }]]));
+  assert.equal(g.collectStars(prev).pickups[0].points, 2);
+  assert.equal(g.players.get('p0').score, 2);
+});
+
+test('two players passing one star: only the first in seat order gets it', () => {
+  const g = makeGame([{ pos: { x: 0, y: 2 } }, { pos: { x: 1, y: 0 } }], 5);
+  g.stars = [{ x: 1, y: 2 }];
+  const prev = positions(g);
+  g.applyMoves(new Map([['p0', { dir: 'right', dist: 2 }], ['p1', { dir: 'down', dist: 2 }]]));
+  assert.deepEqual([g.players.get('p0').pos, g.players.get('p1').pos], [{ x: 2, y: 2 }, { x: 1, y: 2 }]);
+  assert.deepEqual(g.collectStars(prev).pickups.map(k => k.id), ['p0']);
+  assert.equal(g.players.get('p1').score, 0);
+});
+
+test('stars refill and never sit on a player or another star', () => {
+  for (let s = 0; s < 50; s++) {
+    const g = new GameManager();
+    g.setupGame(humans(6), 5, { seed: 'rf' + s });
+    for (let t = 0; t < 20; t++) {
+      const prev = positions(g);
+      g.applyMoves(g.computeAutoMoves());
+      const { spawned } = g.collectStars(prev);
+      const occupied = new Set([...g.players.values()].map(p => key(p.pos)));
+      const cells = g.stars.map(key);
+      assert.equal(cells.length, GameManager.starCountFor(5));
+      assert.equal(new Set(cells).size, cells.length);
+      assert.ok(cells.every(c => !occupied.has(c)), `seed rf${s} turn ${t}`);
+      assert.ok(spawned.every(c => cells.includes(key(c))));
+      g.currentTurn++;
+    }
+  }
+});
+
+test('bonus awards go to the most, share ties and skip zeros', () => {
+  const g = makeGame([0, 1, 2].map(x => ({ pos: { x, y: 0 } })));
+  const set = (id, o) => Object.assign(g.players.get(id), o);
+  set('p0', { shotCount: 3, blockCount: 0, hitCount: 1, score: 5 });
+  set('p1', { shotCount: 3, blockCount: 0, hitCount: 2, score: 1 });
+  set('p2', { shotCount: 1, blockCount: 0, hitCount: 0, score: 0 });
+  const awards = g.getBonusAwards();
+  assert.deepEqual(awards.map(a => [a.key, a.winners, a.value]), [['shots', ['p0', 'p1'], 3], ['hits', ['p1'], 2]]);
+  assert.ok(awards.every(a => a.emoji && a.title && a.desc));
+  g.applyBonusAwards();
+  assert.deepEqual(['p0', 'p1', 'p2'].map(id => g.players.get(id).score), [6, 3, 0]);
+});
+
+test('party balance: stars get picked up now and then', () => {
+  for (let n = 2; n <= 6; n++) {
+    let turns = 0, picks = 0;
+    for (let s = 0; s < 100; s++) {
+      const g = new GameManager();
+      g.setupGame(humans(n), GameManager.mapSizeFor(n), { seed: `b${n}_${s}`, maxTurns: 8 });
+      for (let t = 0; t < 8; t++) {
+        const prev = positions(g);
+        g.applyMoves(g.computeAutoMoves());
+        picks += g.collectStars(prev).pickups.length;
+        turns++;
+        g.currentTurn++;
+      }
+    }
+    const rate = picks / turns;
+    assert.ok(rate >= 0.2 && rate <= 0.8, `${n} players: ${rate.toFixed(2)} pickups per turn`);
+  }
+});
+
 // ==================== 最終レビューの修正 ====================
 test('CPUs choosing in the same turn without an rng argument act independently', () => {
   const g = makeGame([0, 1, 2, 3, 4].map(x => ({ pos: { x, y: 3 }, isCPU: true })));
