@@ -173,6 +173,56 @@ const scenarios = {
     assert(r.overscroll === 'none', `overscroll-behavior が none ではない (${r.overscroll})`);
   },
 
+  async coverDoubleTapDoesNotChoose(page) {
+    await setup(page, { names: ['', '', ''], mapSize: 5, maxTurns: 10 });
+    const start = Date.now();
+    while (!(await coverVisible(page))) {
+      assert(Date.now() - start < 60000, '目隠し画面が出ない');
+      await sleep(150);
+    }
+    await sleep(450);
+    const cb = await page.locator('#cover-btn').boundingBox();
+    const gb = await page.locator('.action-btn[data-action=guard]').boundingBox();
+    const x1 = Math.max(cb.x, gb.x), x2 = Math.min(cb.x + cb.width, gb.x + gb.width);
+    const y1 = Math.max(cb.y, gb.y), y2 = Math.min(cb.y + cb.height, gb.y + gb.height);
+    assert(x1 < x2 && y1 < y2, '「準備OK」と「ガード」が重なっていない（テストの前提が崩れた）');
+    await page.mouse.dblclick((x1 + x2) / 2, (y1 + y2) / 2);
+    await sleep(600);
+    assert(!(await coverVisible(page)), '「準備OK」の2度押しで行動が決まってしまった');
+    assert(await enabledActions(page).count() > 0, '選択画面が開いていない');
+  },
+
+  async boardStaysSquare(page, ctx) {
+    for (const [label, w, h] of [['portrait', 820, 1180], ['landscape', 1180, 820]]) {
+      const p = await ctx.context.newPage();
+      p.on('pageerror', (e) => ctx.errors.push(`pageerror(${label}): ${e.message}`));
+      await p.setViewportSize({ width: w, height: h });
+      await setup(p, { names: ['', '', ''], mapSize: 9, maxTurns: 10 });
+      await waitForChoice(p);
+      const square = async (when) => {
+        await sleep(450);
+        const b = await p.locator('#game-canvas').boundingBox();
+        assert(Math.abs(b.width - b.height) <= 1, `${label} ${when}: 盤面が正方形でない (${b.width}x${b.height})`);
+      };
+      await square('選択画面');
+      await p.locator('.action-btn[data-action=shoot]').click();
+      assert(await p.locator('#direction-pad.show').isVisible(), `${label}: 方向パッドが出ない`);
+      await square('方向パッド表示中');
+      await p.close();
+    }
+  },
+
+  async confirmBackDuringGame(page) {
+    await setup(page, { names: ['', ''], mapSize: 7, maxTurns: 10 });
+    await sleep(500);
+    let seen = null;
+    page.on('dialog', (d) => { seen = d.type(); d.dismiss().catch(() => {}); });
+    await page.evaluate(() => history.back());
+    await sleep(1000);
+    assert(seen === 'confirm', `対戦中に「戻る」をしても確認が出ない (dialog: ${seen})`);
+    assert(await page.locator('#setup-overlay').isHidden(), '対戦画面から離れてしまった');
+  },
+
   async confirmLeaveDuringGame(page, ctx) {
     const closeAndWatch = async (p) => {
       let seen = null;

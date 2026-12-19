@@ -15,6 +15,8 @@ class SeededRandom {
     let h = 0;
     for (let i = 0; i < seed.length; i++) h = ((h << 5) - h) + seed.charCodeAt(i), h = h & h;
     this.seed = Math.abs(h) || 1;
+    // 末尾だけ違うシード（例: ...p1 と ...p2）は最初の数回の出力がほぼ同じになるので捨てる
+    for (let i = 0; i < 3; i++) this.next();
   }
   next() { this.seed = (this.seed * 16807) % 2147483647; return (this.seed - 1) / 2147483646; }
   pick(arr) { return arr[Math.floor(this.next() * arr.length)]; }

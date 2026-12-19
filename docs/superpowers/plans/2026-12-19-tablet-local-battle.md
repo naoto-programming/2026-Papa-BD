@@ -44,7 +44,7 @@
 - [ ] **Step 1: git を初期化して元の状態をコミット**
 
 ```bash
-cd /Users/naoto/Desktop/2026-Papa-BD-main
+cd <リポジトリのフォルダ>
 git init -b main
 git config user.name "naoto-programming"
 git config user.email "159770289+naoto-programming@users.noreply.github.com"
@@ -495,7 +495,7 @@ async playTurn():
   - CSS: `html, body { overscroll-behavior: none; }`。`@media (orientation: portrait)` では `#main-area` を縦並びにし、`#left-panel` を横並びの小さなチップ（名前・点数・MP）に、`#right-panel`（ログ）を非表示にする。
   - `beforeunload`: 対戦中（開始〜結果画面の表示まで）だけ `preventDefault()` して確認を出す。
 
-- [ ] **Step 4: 成功を確認** — `node --test tests/*.test.js && SCRATCH=/private/tmp/claude-501/s/393852373344/scratchpad node tests/e2e/smoke.mjs` → 全件 PASS。2枚のスクリーンショットを目で見て、盤面と行動ボタンが欠けずに見えること。
+- [ ] **Step 4: 成功を確認** — `node --test tests/*.test.js && SCRATCH=<作業用フォルダ> node tests/e2e/smoke.mjs` → 全件 PASS。2枚のスクリーンショットを目で見て、盤面と行動ボタンが欠けずに見えること。
 
 - [ ] **Step 5: コミット**（`feat: tablet layout for portrait/landscape and guards against accidental exit`）
 
@@ -509,7 +509,7 @@ async playTurn():
 
 ```bash
 export PATH="/opt/homebrew/bin:$PATH"
-cd /Users/naoto/Desktop/2026-Papa-BD-main
+cd <リポジトリのフォルダ>
 gh repo create naoto-programming/2026-Papa-BD --public --source=. --remote=origin --push
 ```
 

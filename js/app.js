@@ -32,6 +32,7 @@ class GameApp {
     this.currentChoice = null;
     this.coverPromise = null;
     this.noticeTimer = null;
+    this.historyTrap = false;
     this.setupEventListeners();
     this.addPlayerRow('human');
     this.addPlayerRow('human');
@@ -49,6 +50,21 @@ class GameApp {
     document.querySelectorAll('.action-btn').forEach((btn) => btn.addEventListener('click', () => this.onActionButton(btn.dataset.action)));
     document.querySelectorAll('.dir-btn').forEach((btn) => btn.addEventListener('click', () => this.onDirButton(btn.dataset.dir)));
     window.addEventListener('resize', () => this.renderer.resize());
+    if (typeof ResizeObserver !== 'undefined') {
+      new ResizeObserver(() => this.renderer.resize()).observe(document.getElementById('game-container'));
+    }
+    // iPad の Safari は beforeunload に対応していないので、「戻る」操作は履歴を1つ積んで受け止める
+    window.addEventListener('popstate', () => {
+      this.historyTrap = false;
+      if (!this.inGame) return;
+      if (confirm('対戦をやめて前のページに戻りますか？')) {
+        this.inGame = false;
+        history.back();
+      } else {
+        history.pushState({ gridBattle: true }, '');
+        this.historyTrap = true;
+      }
+    });
     // 対戦中にページを離れようとしたら確認を出す（引っぱって再読み込み・スワイプで戻る対策）
     window.addEventListener('beforeunload', (e) => {
       if (!this.inGame) return;
@@ -132,6 +148,10 @@ class GameApp {
     this.setActionsEnabled(false);
     this.updatePlayerInfo();
     this.inGame = true;
+    if (!this.historyTrap) {
+      history.pushState({ gridBattle: true }, '');
+      this.historyTrap = true;
+    }
     const token = ++this.gameToken;
     this.runGame(token).catch((e) => console.error(e));
   }
@@ -254,12 +274,15 @@ class GameApp {
     });
     const targets = new Set(g.getAlignedOpponents(id).map((o) => o.dir));
     document.querySelectorAll('.dir-btn').forEach((btn) => btn.classList.toggle('has-target', targets.has(btn.dataset.dir)));
-    this.setActionsEnabled(true);
+    // 「準備OK」の2度押しが下の行動ボタンに当たらないよう、少し待ってから押せるようにする
+    this.setActionsEnabled(false);
     return new Promise((resolve) => {
       let settled = false;
+      const enableTimer = setTimeout(() => { if (!settled) this.setActionsEnabled(true); }, COVER_GUARD_MS);
       const finish = (action, timedOut) => {
         if (settled) return;
         settled = true;
+        clearTimeout(enableTimer);
         this.stopTimer();
         this.currentChoice = null;
         this.setActionsEnabled(false);

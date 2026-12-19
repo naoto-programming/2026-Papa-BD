@@ -126,7 +126,7 @@ class GameRenderer {
     const maxW = (container ? container.clientWidth : 0) - 16 - this.padding * 2;
     const maxH = (container ? container.clientHeight : 0) - 16 - this.padding * 2;
     let cs = Math.min(Math.floor(maxW / ms), Math.floor(maxH / ms), 180);
-    cs = Math.max(cs, 30);
+    cs = Math.max(cs, 10); // 枠が小さいときも縦横比を保ったまま収める
     this.cellSize = cs;
     const size = cs * ms + this.padding * 2;
     const dpr = window.devicePixelRatio || 1;

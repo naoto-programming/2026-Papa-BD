@@ -194,3 +194,15 @@ test('getRankings gives equal ranks to equal scores', () => {
   [3, 1, 3, 0].forEach((sc, i) => { g.players.get(`p${i}`).score = sc; });
   assert.deepEqual(g.getRankings().map(r => [r.player.id, r.rank]), [['p0', 1], ['p2', 1], ['p1', 3], ['p3', 4]]);
 });
+
+// ==================== 最終レビューの修正 ====================
+test('CPUs choosing in the same turn without an rng argument act independently', () => {
+  const g = makeGame([0, 1, 2, 3, 4].map(x => ({ pos: { x, y: 3 }, isCPU: true })));
+  let allSame = 0;
+  for (let t = 0; t < 300; t++) {
+    g.currentTurn = t;
+    const types = ['p0', 'p1', 'p2', 'p3', 'p4'].map(id => g.getCPUAction(id).type);
+    if (types.every(x => x === types[0])) allSame++;
+  }
+  assert.ok(allSame < 30, `all five CPUs chose the same action in ${allSame}/300 turns`);
+});
