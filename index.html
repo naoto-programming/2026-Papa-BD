@@ -301,7 +301,7 @@
   @keyframes item-glow{0%,100%{box-shadow:0 0 0 0 rgba(254,202,87,0)}25%{box-shadow:0 0 0 3px rgba(254,202,87,.9),0 0 18px rgba(254,202,87,.6)}}
 
 
-  #notice{position:fixed;top:60px;left:50%;transform:translateX(-50%);width:max-content;max-width:min(92vw,640px);background:rgba(20,26,44,.95);border:1px solid rgba(112,161,255,.4);border-radius:8px;padding:8px 18px;font-size:15px;line-height:1.5;color:#9db8ff;text-align:center;z-index:70;opacity:0;transition:opacity .3s;pointer-events:none}
+  #notice{position:fixed;top:calc(var(--header-bottom, 56px) + 4px);left:50%;transform:translateX(-50%);width:max-content;max-width:min(92vw,640px);background:rgba(20,26,44,.95);border:1px solid rgba(112,161,255,.4);border-radius:8px;padding:8px 18px;font-size:15px;line-height:1.5;color:#9db8ff;text-align:center;z-index:70;opacity:0;transition:opacity .3s;pointer-events:none}
   #notice.show{opacity:1}
 
   /* 開始画面 */

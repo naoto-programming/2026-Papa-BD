@@ -68,9 +68,14 @@ class GameApp {
       this.hideTargetPad();
       this.actionGuardUntil = performance.now() + COVER_GUARD_MS;
     });
-    window.addEventListener('resize', () => this.renderer.resize());
+    // お知らせは ヘッダーの すぐ下に出す。ヘッダーは 縦持ちや ラストスパートで 2だんに のびるので、下の はしを CSS（--header-bottom）に わたす
+    const header = document.getElementById('header');
+    const placeNotice = () => document.documentElement.style.setProperty('--header-bottom', `${Math.ceil(header.getBoundingClientRect().bottom)}px`);
+    placeNotice();
+    window.addEventListener('resize', () => { this.renderer.resize(); placeNotice(); });
     if (typeof ResizeObserver !== 'undefined') {
       new ResizeObserver(() => this.renderer.resize()).observe(document.getElementById('game-container'));
+      new ResizeObserver(placeNotice).observe(header);
     }
     // iPad の Safari は beforeunload に対応していないので、「戻る」操作は履歴を1つ積んで受け止める
     window.addEventListener('popstate', () => {
@@ -355,7 +360,9 @@ class GameApp {
       const type = btn.dataset.action;
       const { ok, reason } = g.canUse(id, type);
       const full = type === 'charge' && p.ammo >= MAX_AMMO;
-      const powered = ok && spurt && !full;
+      // たまは 3こ まで。2こ から ためても +1 なので、パワーアップとは 書かない（ふつうの「たま +1」）
+      const capped = type === 'charge' && p.ammo + SPURT_BONUS.chargeGain > MAX_AMMO;
+      const powered = ok && spurt && !capped;
       btn.dataset.usable = ok ? '1' : '0';
       btn.classList.toggle('unusable', !ok);
       btn.classList.toggle('powered', powered);

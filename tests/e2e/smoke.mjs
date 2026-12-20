@@ -706,6 +706,59 @@ const scenarios = {
     console.log(`  (スパートの前 ${seen.before.length}かい・スパート ${seen.spurt.length}かい 選んだ)`);
   },
 
+  // たまが 2こ のときは ためても +1 しか ふえない（上限 3）。スパートでも 「たま +2」🔥 と うそを 書かない。
+  // ほかの わざは ちゃんと パワーアップしたまま
+  async spurtChargeAtTwoAmmo(page) {
+    await ammoOneEachTurn(page, 2);
+    await setup(page, { names: ['あか', 'あお'], mapSize: 5, maxTurns: 6 });
+    const seen = [];
+    const start = Date.now();
+    while (Date.now() - start < 150000) {
+      if (await page.locator('#result-overlay').isVisible()) break;
+      if (await coverVisible(page)) { await tapCover(page); continue; }
+      if (await enabledActions(page).count() > 0) {
+        const s = await buttonsNow(page);
+        if (s.spurt) seen.push(s);
+        await page.locator('.action-btn[data-action=charge]').click({ timeout: 1000 }).catch(() => {});
+        await sleep(150);
+        continue;
+      }
+      await sleep(100);
+    }
+    assert(seen.length > 0, 'スパートで 選ぶ画面が出なかった');
+    for (const s of seen) {
+      const b = s.btns;
+      assert(s.ammo === '●●○', `テストの前提が崩れた: たまが 2こ ではない (${s.ammo})`);
+      assert(b.charge.enabled && !b.charge.powered && b.charge.note === 'たま +1', `たま 2こ なのに ためるが「+2」と書いている: ${JSON.stringify(b.charge)}`);
+      assert(b.shoot.powered && b.shoot.note === 'あてたら ⭐3', `うつ が パワーアップしていない: ${JSON.stringify(b.shoot)}`);
+      assert(b.reflect.powered && b.reflect.note === 'たま 1こ', `はねかえす が パワーアップしていない: ${JSON.stringify(b.reflect)}`);
+    }
+    console.log(`  (スパートで ${seen.length}かい 選んだ)`);
+  },
+
+  // ヘッダーが 2だんになる 縦持ち（iPad）でも、お知らせは ヘッダーの下に出て かさならない
+  async noticeBelowHeader(page) {
+    for (const [w, h] of [[820, 1180], [744, 1133], [1180, 820], [390, 844]]) {
+      await page.setViewportSize({ width: w, height: h });
+      await setup(page, { names: ['おじいちゃんだよ', 'ママ', 'たろう', 'はなこ', 'じろう', 'さぶろう'], types: ['human', 'cpu', 'cpu', 'cpu', 'cpu', 'cpu'], maxTurns: 12 });
+      await page.waitForSelector('#turn-gauge .pip');
+      // ふつうの ターンと、ラストスパートの 🔥 バッジが出て ヘッダーが のびた ターン の 両方で はかる
+      for (const spurt of [false, true]) {
+        if (spurt) await page.evaluate(() => document.getElementById('spurt-badge').classList.remove('hidden'));
+        // ヘッダーの 大きさが きまった 次の こま まで まつ
+        await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+        // ゲームの中で 出る お知らせと 同じ形（showNotice は 文字を入れて show を つけるだけ）
+        const r = await page.evaluate(() => {
+          const n = document.getElementById('notice');
+          n.textContent = 'たろう は だれとも ならんでいないので じどうで ためる';
+          n.classList.add('show');
+          return { hdr: document.getElementById('header').getBoundingClientRect().bottom, top: n.getBoundingClientRect().top };
+        });
+        assert(r.top >= r.hdr, `${w}x${h}${spurt ? ' スパート' : ''}: お知らせ（上 ${r.top}px）が ヘッダー（下 ${r.hdr}px）に かさなっている`);
+      }
+    }
+  },
+
   // 画面のまわりが ターンごとに あつくなり（--heat 0 → スパートで 1、さいごは final）、ヘッダーのゲージが 🔥 まで うまる。
   // ふちの ゆらめきは スパートのあいだだけ（ほかのときは ずっと動くものがない）。新しい試合で もとにもどる
   async heatBuildsUp(page) {
@@ -836,16 +889,16 @@ const scenarios = {
 };
 
 // 人間の たまを 毎ターンの はじめに 1こにする（page.goto より前に呼ぶ）
-async function ammoOneEachTurn(page) {
-  await page.addInitScript(() => {
+async function ammoOneEachTurn(page, ammo = 1) {
+  await page.addInitScript((n) => {
     document.addEventListener('DOMContentLoaded', () => {
       const orig = GameManager.prototype.applyMoves;
       GameManager.prototype.applyMoves = function (...args) {
-        for (const p of this.players.values()) if (!p.isCPU) p.ammo = 1;
+        for (const p of this.players.values()) if (!p.isCPU) p.ammo = n;
         return orig.apply(this, args);
       };
     });
-  });
+  }, ammo);
 }
 
 // いまの 行動ボタンの ようす（書いてあること・🔥・押せるか）
