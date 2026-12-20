@@ -7,6 +7,9 @@ const START_AMMO = 1;
 const ACTION_COSTS = { charge: 0, shoot: 1, guard: 0, reflect: 2 };
 // 最後のこのターン数は、手に入る ⭐ が2倍（ラストスパート）
 const LAST_SPURT_TURNS = 2;
+// ラストスパートの わざ パワーアップ（2026-12-20 ユーザーの希望「それぞれの選択肢が強化されるように」）
+// ためる たま+2 / うつ 当てたら ⭐3（はね返した弾も） / まもる ふせいだら ⭐+1 / はねかえす たま1こ
+const SPURT_BONUS = { chargeGain: 2, hitPoints: 3, guardPoints: 1, reflectCost: 1 };
 // まもるを続けて使える最大ターン数（3ターン目は使えない）
 const MAX_GUARD_STREAK = 2;
 // 次のターンが向かい合い（人間の誰かが一直線に並ぶ）になる確率。添字は「向かい合いが何ターン続いたか」
@@ -48,15 +51,17 @@ class SeededRandom {
 
 // ==================== ターン解決エンジン ====================
 class TurnResolver {
-  constructor(players, mapSize, multiplier = 1) {
+  // spurt: ラストスパートのターン（わざが パワーアップする）
+  constructor(players, mapSize, multiplier = 1, spurt = false) {
     this.players = players;
     this.mapSize = mapSize;
     this.multiplier = multiplier;
+    this.spurt = spurt;
   }
   // 行動の解決（移動は含まない。移動は GameManager.applyMoves で1回だけ行う）
   // actions は GameManager.normalizeAction を通した全員分の行動
   resolve(turn, actions) {
-    const result = { turn, multiplier: this.multiplier, actions: new Map(actions), bulletTrails: [], hits: [], clashes: [], guards: [], reflects: [], charges: [], ammoChanges: new Map() };
+    const result = { turn, multiplier: this.multiplier, spurt: this.spurt, actions: new Map(actions), bulletTrails: [], hits: [], clashes: [], guards: [], reflects: [], charges: [], ammoChanges: new Map() };
     this.resolveDefenses(actions, result);
     const bullets = this.resolveShooting(actions, result, turn);
     this.resolveBulletMovement(bullets, actions, result);
@@ -110,8 +115,9 @@ class TurnResolver {
       if (a?.type === 'guard') {
         result.guards.push(id);
       } else if (a?.type === 'reflect') {
-        p.ammo -= ACTION_COSTS.reflect;
-        this.addChange(result.ammoChanges, id, -ACTION_COSTS.reflect);
+        const cost = this.spurt ? SPURT_BONUS.reflectCost : ACTION_COSTS.reflect;
+        p.ammo -= cost;
+        this.addChange(result.ammoChanges, id, -cost);
         result.reflects.push(id);
       }
     }
@@ -187,7 +193,10 @@ class TurnResolver {
           record('hit', true, { points: this.scoreHit(p, b) }); finish(b, 'hit'); done.add(b);
         } else if (a?.type === 'guard') {
           p.blockCount++;
-          record('blocked', false); finish(b, 'blocked'); done.add(b);
+          // ラストスパートは ふせいだ人に ⭐
+          const points = this.spurt ? SPURT_BONUS.guardPoints : 0;
+          p.score += points;
+          record('blocked', false, { points }); finish(b, 'blocked'); done.add(b);
         } else if (a?.type === 'reflect') {
           p.blockCount++;
           record('reflect', false);
@@ -201,19 +210,20 @@ class TurnResolver {
       active = active.filter(b => !done.has(b));
     }
   }
-  // 当てた人（はね返した弾ならはね返した人）に ⭐ を入れ、入れた数を返す
+  // 当てた人（はね返した弾ならはね返した人）に ⭐ を入れ、入れた数を返す（ラストスパートは SPURT_BONUS.hitPoints）
   scoreHit(target, bullet) {
     target.hitCount++;
+    const points = this.spurt ? SPURT_BONUS.hitPoints : this.multiplier;
     const shooter = this.players.get(bullet.ownerId);
-    if (shooter) { shooter.score += this.multiplier; shooter.landedCount++; }
-    return this.multiplier;
+    if (shooter) { shooter.score += points; shooter.landedCount++; }
+    return points;
   }
   resolveCharges(actions, result) {
     for (const [id, p] of this.players) {
       const a = actions.get(id);
       if (a && a.type !== 'charge') continue;
       const before = p.ammo;
-      p.ammo = Math.min(p.ammo + 1, MAX_AMMO);
+      p.ammo = Math.min(p.ammo + (this.spurt ? SPURT_BONUS.chargeGain : 1), MAX_AMMO);
       if (p.ammo !== before) this.addChange(result.ammoChanges, id, p.ammo - before);
       result.charges.push(id);
     }
@@ -333,9 +343,13 @@ class GameManager {
   canUse(playerId, type) {
     const p = this.players.get(playerId);
     if (!p || !(type in ACTION_COSTS)) return { ok: false, reason: null };
-    if (p.ammo < ACTION_COSTS[type]) return { ok: false, reason: 'ammo' };
+    if (p.ammo < this.costOf(type)) return { ok: false, reason: 'ammo' };
     if (type === 'guard' && p.guardStreak >= MAX_GUARD_STREAK) return { ok: false, reason: 'tired' };
     return { ok: true, reason: null };
+  }
+  // 今のターンで その行動に使う たまの数（ラストスパートは はねかえすが安い）
+  costOf(type) {
+    return type === 'reflect' && this.isLastSpurt() ? SPURT_BONUS.reflectCost : ACTION_COSTS[type];
   }
   // ラストスパート（最後の LAST_SPURT_TURNS ターン）は ⭐ が2倍
   isLastSpurt() { return this.currentTurn >= this.maxTurns - LAST_SPURT_TURNS; }
@@ -352,7 +366,7 @@ class GameManager {
   resolveTurn(actions) {
     const normalized = new Map();
     for (const id of this.players.keys()) normalized.set(id, this.normalizeAction(id, actions.get(id)));
-    const result = new TurnResolver(this.players, this.mapSize, this.pointMultiplier()).resolve(this.currentTurn, normalized);
+    const result = new TurnResolver(this.players, this.mapSize, this.pointMultiplier(), this.isLastSpurt()).resolve(this.currentTurn, normalized);
     for (const [id, p] of this.players) p.guardStreak = normalized.get(id).type === 'guard' ? p.guardStreak + 1 : 0;
     this.currentTurn++;
     this.turnResults.push(result);
@@ -576,4 +590,4 @@ class GameManager {
   }
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { PLAYER_COLORS, DIRECTIONS, DIR_VEC, ACTION_COSTS, MAX_AMMO, START_AMMO, LAST_SPURT_TURNS, MAX_GUARD_STREAK, SHOWDOWN_CHANCE, SeededRandom, TurnResolver, GameManager };
+if (typeof module !== 'undefined' && module.exports) module.exports = { PLAYER_COLORS, DIRECTIONS, DIR_VEC, ACTION_COSTS, SPURT_BONUS, MAX_AMMO, START_AMMO, LAST_SPURT_TURNS, MAX_GUARD_STREAK, SHOWDOWN_CHANCE, SeededRandom, TurnResolver, GameManager };

@@ -245,7 +245,7 @@ test('canUse says why an action cannot be used', () => {
   assert.deepEqual(g.canUse('p0', 'guard'), { ok: false, reason: 'tired' });
 });
 
-test('the last two turns give double points', () => {
+test('the last two turns double the stars and power up the shot: a hit is worth 3', () => {
   const g = makeGame([{ pos: { x: 0, y: 3 } }, { pos: { x: 3, y: 3 } }]);
   g.maxTurns = 8;
   g.currentTurn = 5;
@@ -254,8 +254,57 @@ test('the last two turns give double points', () => {
   assert.deepEqual([g.pointMultiplier(), g.isLastSpurt()], [2, true]);
   const r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' } }));
   assert.equal(r.multiplier, 2);
-  assert.equal(r.hits[0].points, 2);
-  assert.equal(g.players.get('p0').score, 2);
+  assert.equal(r.spurt, true);
+  assert.equal(r.hits[0].points, 3);
+  assert.equal(g.players.get('p0').score, 3);
+});
+
+// ==================== ラストスパートの わざ パワーアップ ====================
+const spurtGame = (specs) => { const g = makeGame(specs); g.maxTurns = 8; g.currentTurn = 6; return g; };
+
+test('SPURT_BONUS lists the power-ups', () => {
+  assert.deepEqual(E.SPURT_BONUS, { chargeGain: 2, hitPoints: 3, guardPoints: 1, reflectCost: 1 });
+});
+
+test('last spurt: charging gives 2 ammo, up to the maximum', () => {
+  const g = spurtGame([{ pos: { x: 0, y: 0 }, ammo: 0 }, { pos: { x: 4, y: 4 }, ammo: 2 }]);
+  const r = g.resolveTurn(act({}));
+  assert.deepEqual([g.players.get('p0').ammo, g.players.get('p1').ammo], [2, 3]);
+  assert.deepEqual([r.ammoChanges.get('p0'), r.ammoChanges.get('p1')], [2, 1]);
+});
+
+test('last spurt: a reflected hit is worth 3 as well', () => {
+  const g = spurtGame([{ pos: { x: 0, y: 3 } }, { pos: { x: 3, y: 3 }, ammo: 2 }]);
+  const r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' }, p1: { type: 'reflect' } }));
+  const hit = r.hits.find(h => h.kind === 'hit');
+  assert.ok(hit && hit.byReflection);
+  assert.equal(hit.points, 3);
+  assert.equal(g.players.get('p1').score, 3);
+});
+
+test('last spurt: blocking a bullet with まもる earns 1 star; outside the spurt it earns none', () => {
+  const g = spurtGame([{ pos: { x: 0, y: 3 } }, { pos: { x: 3, y: 3 } }]);
+  const r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' }, p1: { type: 'guard' } }));
+  const block = r.hits.find(h => h.kind === 'blocked');
+  assert.equal(block.points, 1);
+  assert.equal(g.players.get('p1').score, 1);
+  const calm = makeGame([{ pos: { x: 0, y: 3 } }, { pos: { x: 3, y: 3 } }]);
+  const r2 = calm.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' }, p1: { type: 'guard' } }));
+  assert.equal(r2.hits.find(h => h.kind === 'blocked').points, 0);
+  assert.equal(calm.players.get('p1').score, 0);
+  assert.equal(r2.spurt, false);
+});
+
+test('last spurt: はねかえす costs only 1 ammo', () => {
+  const g = spurtGame([{ pos: { x: 0, y: 3 } }, { pos: { x: 3, y: 3 }, ammo: 1 }]);
+  assert.equal(g.costOf('reflect'), 1);
+  assert.deepEqual(g.canUse('p1', 'reflect'), { ok: true, reason: null });
+  const r = g.resolveTurn(act({ p1: { type: 'reflect' } }));
+  assert.equal(r.actions.get('p1').type, 'reflect');
+  assert.equal(g.players.get('p1').ammo, 0);
+  const calm = makeGame([{ pos: { x: 0, y: 3 } }, { pos: { x: 3, y: 3 }, ammo: 1 }]);
+  assert.equal(calm.costOf('reflect'), 2);
+  assert.deepEqual(calm.canUse('p1', 'reflect'), { ok: false, reason: 'ammo' });
 });
 
 test('mapSizeFor picks the board size from the number of players', () => {
