@@ -123,9 +123,114 @@
   .result-name{flex:1;text-align:left;padding-left:10px;font-weight:600}
   .result-stats{color:#888;font-size:12px;text-align:right}
 
-  #turn-notification{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);background:#12121a;border:3px solid #ff4757;border-radius:14px;padding:24px 48px;font-size:40px;font-weight:900;color:#ff4757;z-index:80;opacity:0;pointer-events:none;transition:opacity .3s;box-shadow:0 0 40px rgba(255,71,87,.2);letter-spacing:2px}
-  #turn-notification.show{opacity:1}
-  #turn-notification.spurt{border-color:#ffa502;color:#ffa502;font-size:34px;white-space:nowrap;box-shadow:0 0 60px rgba(255,165,2,.45)}
+  /* ==================== 演出（コール・VS カットイン・紙吹雪）js/stage.js ==================== */
+  /* 重ねる層は指で押せない。どのボタンのじゃまもしない */
+  #stage,#confetti{position:fixed;inset:0;pointer-events:none;overflow:hidden}
+  #stage{z-index:90;--ink:#1a1030;--ol:3px 0 var(--ink),-3px 0 var(--ink),0 3px var(--ink),0 -3px var(--ink),2px 2px var(--ink),-2px -2px var(--ink),2px -2px var(--ink),-2px 2px var(--ink)}
+  #confetti{z-index:150}
+  #stage *,#confetti *{pointer-events:none}
+
+  /* コール：ななめの帯が しゅっと横切り、大きな文字が飛びこんで、飛んでいく */
+  .call{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;--bh:clamp(120px,24vh,210px);--tilt:-7deg}
+  .call-slash{position:absolute;left:-25%;right:-25%;top:50%;height:var(--bh);margin-top:calc(var(--bh) / -2);overflow:hidden;background:repeating-linear-gradient(-60deg,#ff4fa3 0 28px,#ff73bb 28px 56px);box-shadow:0 0 0 6px var(--ink),0 0 0 11px #feca57,0 20px 50px rgba(0,0,0,.55);transform:rotate(var(--tilt));animation:call-slash var(--d) cubic-bezier(.2,.9,.3,1) both}
+  .call-slash::after{content:'';position:absolute;top:0;bottom:0;left:-50%;width:200%;background:repeating-linear-gradient(90deg,transparent 0 90px,rgba(255,255,255,.45) 90px 96px,transparent 96px 170px,rgba(255,255,255,.25) 170px 173px,transparent 173px 240px);animation:call-lines var(--d) linear both}
+  .call-line{position:absolute;left:-25%;right:-25%;top:50%;height:12px;margin-top:calc(var(--bh) / 2 + 22px);background:#48dbfb;box-shadow:0 0 0 4px var(--ink);transform:rotate(var(--tilt));animation:call-line var(--d) cubic-bezier(.2,.9,.3,1) both}
+  .call-body{position:relative;display:flex;flex-direction:column;align-items:center;gap:6px;transform:rotate(var(--tilt))}
+  .call-text{font-size:min(120px,calc(84vw / var(--n)),calc(var(--bh) * .6));font-weight:900;font-style:italic;line-height:1.1;color:#fff;white-space:nowrap;padding:0 .15em;text-shadow:var(--ol),7px 8px 0 var(--ink);animation:call-text var(--d) cubic-bezier(.2,.9,.3,1) both}
+  .call-sub{font-size:clamp(16px,3.2vw,30px);font-weight:900;font-style:italic;color:var(--ink);background:#feca57;padding:2px 18px;border-radius:999px;box-shadow:0 0 0 3px var(--ink),4px 5px 0 var(--ink);white-space:nowrap;animation:call-sub var(--d) cubic-bezier(.34,1.56,.64,1) both}
+  .call-tag{font-size:clamp(15px,2.8vw,28px);font-weight:900;font-style:italic;letter-spacing:.35em;color:#feca57;text-shadow:var(--ol);white-space:nowrap;animation:call-sub var(--d) cubic-bezier(.34,1.56,.64,1) both}
+  @keyframes call-slash{0%{transform:rotate(var(--tilt)) translateX(-130%)}16%{transform:rotate(var(--tilt)) translateX(0)}80%{transform:rotate(var(--tilt)) translateX(0)}100%{transform:rotate(var(--tilt)) translateX(130%)}}
+  @keyframes call-line{0%,6%{transform:rotate(var(--tilt)) translateX(130%)}22%{transform:rotate(var(--tilt)) translateX(0)}78%{transform:rotate(var(--tilt)) translateX(0)}100%{transform:rotate(var(--tilt)) translateX(-130%)}}
+  @keyframes call-lines{from{transform:translateX(20%)}to{transform:translateX(-20%)}}
+  @keyframes call-text{0%{transform:translateX(75vw) skewX(-28deg);opacity:0}14%{transform:translateX(-4vw) skewX(-14deg);opacity:1}22%{transform:translateX(0) skewX(-6deg)}80%{transform:translateX(0) skewX(-6deg);opacity:1}100%{transform:translateX(-85vw) skewX(-28deg);opacity:0}}
+  @keyframes call-slam{0%{transform:scale(2.8) skewX(-6deg);opacity:0}12%{transform:scale(.9) skewX(-6deg);opacity:1}18%{transform:scale(1.06) skewX(-6deg)}24%{transform:scale(1) skewX(-6deg)}80%{transform:scale(1) skewX(-6deg);opacity:1}100%{transform:scale(1.3) skewX(-6deg);opacity:0}}
+  @keyframes call-sub{0%,14%{transform:scale(0);opacity:0}28%{transform:scale(1);opacity:1}80%{transform:scale(1);opacity:1}100%{transform:scale(.6);opacity:0}}
+  @keyframes call-shake{0%,12%{transform:rotate(var(--tilt))}14%{transform:rotate(var(--tilt)) translate(-9px,5px)}16%{transform:rotate(var(--tilt)) translate(8px,-6px)}18%{transform:rotate(var(--tilt)) translate(-6px,3px)}20%{transform:rotate(var(--tilt)) translate(4px,-2px)}22%,100%{transform:rotate(var(--tilt))}}
+  @keyframes call-flicker{0%{filter:brightness(1)}50%{filter:brightness(1.25)}100%{filter:brightness(1)}}
+  /* よーい… */
+  .call-ready .call-slash{background:repeating-linear-gradient(-60deg,#48dbfb 0 28px,#7fe6ff 28px 56px);box-shadow:0 0 0 6px var(--ink),0 0 0 11px #ff4fa3,0 20px 50px rgba(0,0,0,.55)}
+  .call-ready .call-line{background:#ff4fa3}
+  /* スタート！：文字が どーんと 落ちてくる */
+  .call-start .call-slash{background:repeating-linear-gradient(-60deg,#feca57 0 28px,#ffdc85 28px 56px);box-shadow:0 0 0 6px var(--ink),0 0 0 11px #ff4fa3,0 20px 50px rgba(0,0,0,.55)}
+  .call-start .call-text,.call-final .call-text,.call-gameset .call-text{animation-name:call-slam}
+  .call-start .call-text{color:#ff4fa3;text-shadow:var(--ol),7px 8px 0 var(--ink),0 0 30px #fff}
+  /* ラストスパート：ほのおの帯 */
+  .call-spurt .call-slash{background:linear-gradient(0deg,#b3001b,#ff3f34 30%,#ff9f1a 65%,#ffd32a);box-shadow:0 0 0 6px var(--ink),0 0 0 11px #ffd32a,0 0 60px rgba(255,120,30,.8);animation:call-slash var(--d) cubic-bezier(.2,.9,.3,1) both,call-flicker .16s linear 6}
+  .call-spurt .call-line{background:#ffd32a}
+  .call-spurt .call-text{text-shadow:3px 0 #7a0010,-3px 0 #7a0010,0 3px #7a0010,0 -3px #7a0010,2px 2px #7a0010,-2px -2px #7a0010,2px -2px #7a0010,-2px 2px #7a0010,7px 8px 0 #7a0010,0 0 30px rgba(255,211,42,.8)}
+  /* ファイナル ターン：赤と金の帯が交差して、画面のふちが赤く光る */
+  .call-final,.call-gameset{--bh:clamp(130px,26vh,230px)}
+  .call-final::before{content:'';position:absolute;inset:0;opacity:0;background:radial-gradient(ellipse at center,transparent 42%,rgba(255,40,60,.6));animation:call-vignette var(--d) ease-out both}
+  @keyframes call-vignette{0%{opacity:0}10%{opacity:1}75%{opacity:.6}100%{opacity:0}}
+  .call-final .call-slash{background:linear-gradient(90deg,#3d0010,#b3001b 25%,#e8132e 50%,#b3001b 75%,#3d0010);box-shadow:0 0 0 5px #ffd32a,0 0 0 10px var(--ink),0 0 70px rgba(255,40,60,.8)}
+  .call-final .call-line{--tilt:6deg;height:20px;margin-top:-10px;background:linear-gradient(90deg,#ffd32a,#fff3b0,#ffd32a);box-shadow:0 0 0 4px var(--ink),0 0 24px rgba(255,211,42,.8)}
+  .call-final .call-text{color:#ffd32a;text-shadow:var(--ol),7px 8px 0 #6b0012,0 0 40px rgba(255,211,42,.6)}
+  .call-final .call-sub{background:#e8132e;color:#fff;box-shadow:0 0 0 3px #ffd32a,4px 5px 0 var(--ink)}
+  .call-final .call-body,.call-gameset .call-body{animation:call-shake var(--d) linear both}
+  /* しゅうりょう〜！ */
+  .call-gameset .call-slash{background:repeating-linear-gradient(-60deg,#a29bfe 0 28px,#b8b2ff 28px 56px);box-shadow:0 0 0 6px var(--ink),0 0 0 11px #feca57,0 20px 50px rgba(0,0,0,.55)}
+  .call-gameset .call-line{background:#ff4fa3}
+  .call-gameset .call-text{color:#feca57}
+  /* せーの… ドン！ */
+  .call-sene .call-body{gap:0;transform:none}
+  .sene-a{position:relative;z-index:1;font-size:clamp(30px,7vw,72px);font-weight:900;font-style:italic;color:#fff;white-space:nowrap;text-shadow:var(--ol),5px 6px 0 var(--ink);animation:sene-a var(--d) ease-out both}
+  .sene-b{position:relative;z-index:1;font-size:clamp(64px,16vw,170px);font-weight:900;font-style:italic;line-height:1.05;color:#fff;white-space:nowrap;padding:0 .1em;text-shadow:var(--ol),8px 9px 0 #ff4fa3;animation:sene-b var(--d) cubic-bezier(.2,.9,.3,1) both}
+  .sene-burst{position:absolute;left:50%;top:62%;--bs:min(72vw,56vh,500px);width:var(--bs);height:var(--bs);margin:calc(var(--bs) / -2) 0 0 calc(var(--bs) / -2);opacity:0;background:radial-gradient(circle,#feca57 0 31%,#ff4fa3 32%);-webkit-clip-path:polygon(50% 0%,57.8% 21%,75% 6.7%,71.2% 28.8%,93.3% 25%,79% 42.2%,100% 50%,79% 57.8%,93.3% 75%,71.2% 71.2%,75% 93.3%,57.8% 79%,50% 100%,42.2% 79%,25% 93.3%,28.8% 71.2%,6.7% 75%,21% 57.8%,0% 50%,21% 42.2%,6.7% 25%,28.8% 28.8%,25% 6.7%,42.2% 21%);clip-path:polygon(50% 0%,57.8% 21%,75% 6.7%,71.2% 28.8%,93.3% 25%,79% 42.2%,100% 50%,79% 57.8%,93.3% 75%,71.2% 71.2%,75% 93.3%,57.8% 79%,50% 100%,42.2% 79%,25% 93.3%,28.8% 71.2%,6.7% 75%,21% 57.8%,0% 50%,21% 42.2%,6.7% 25%,28.8% 28.8%,25% 6.7%,42.2% 21%);animation:sene-burst var(--d) ease-out both}
+  @keyframes sene-a{0%{transform:scale(.6);opacity:0}12%{transform:scale(1);opacity:1}40%{transform:scale(1.06);opacity:1}48%,100%{transform:scale(1.06);opacity:0}}
+  @keyframes sene-b{0%,40%{transform:scale(3);opacity:0}50%{transform:scale(.9);opacity:1}56%{transform:scale(1.08)}62%{transform:scale(1)}84%{transform:scale(1);opacity:1}100%{transform:scale(1.2);opacity:0}}
+  @keyframes sene-burst{0%,42%{transform:scale(0) rotate(0);opacity:0}52%{transform:scale(1) rotate(10deg);opacity:.95}100%{transform:scale(1.3) rotate(25deg);opacity:0}}
+
+  @media (max-width: 600px) {
+    .call-text.can-wrap{white-space:normal;word-break:keep-all;text-align:center;line-height:1.05;font-size:min(120px,calc(80vw / var(--nw)),calc(var(--bh) * .3))}
+  }
+
+  /* VS カットイン：まん中の帯に、左右から プレイヤーの色の板が飛びこんで、VS が どーん */
+  .vs{position:absolute;inset:0;display:flex;align-items:center;--bh:clamp(150px,34vh,330px);--rh:calc(var(--bh) / var(--rows))}
+  .vs.final{--bh:clamp(190px,40vh,400px);--rh:calc(var(--bh) * .76 / var(--rows))}
+  .vs-band{position:relative;width:100%;height:var(--bh);display:flex;flex-direction:column;overflow:hidden;background:repeating-linear-gradient(-60deg,rgba(255,255,255,.05) 0 20px,transparent 20px 40px),linear-gradient(180deg,rgba(34,16,62,.95),rgba(14,8,30,.95));border-top:5px solid #feca57;border-bottom:5px solid #feca57;box-shadow:0 0 0 3px var(--ink),0 20px 60px rgba(0,0,0,.6);animation:vs-band var(--d) cubic-bezier(.2,.9,.3,1) both}
+  .vs-band::after{content:'';position:absolute;inset:0;background:#fff;opacity:0;animation:vs-flash var(--d) ease-out both}
+  .vs.final .vs-band{border-color:#ffd32a;background:repeating-linear-gradient(-60deg,rgba(255,211,42,.07) 0 20px,transparent 20px 40px),linear-gradient(180deg,rgba(90,0,20,.95),rgba(30,4,14,.95));box-shadow:0 0 0 3px var(--ink),0 0 80px rgba(255,40,60,.75)}
+  .vs-head{flex:0 0 auto;height:calc(var(--bh) * .24);display:flex;align-items:center;justify-content:center;font-size:min(calc(var(--bh) * .14),8vw);font-weight:900;font-style:italic;letter-spacing:.08em;white-space:nowrap;color:#ffd32a;text-shadow:var(--ol),5px 6px 0 #b3001b;background:linear-gradient(90deg,transparent,rgba(232,19,46,.9) 22%,rgba(232,19,46,.9) 78%,transparent);animation:vs-head var(--d) cubic-bezier(.34,1.56,.64,1) both}
+  .vs-rows{flex:1;display:flex;flex-direction:column;min-height:0}
+  .vs-row{flex:1;position:relative;display:flex;align-items:center;min-height:0}
+  .vs-side{position:relative;flex:1;min-width:0;height:80%;display:flex;align-items:center;animation-duration:var(--d);animation-timing-function:cubic-bezier(.2,.9,.3,1);animation-fill-mode:both;animation-delay:calc(var(--i) * 70ms)}
+  .vs-left{justify-content:flex-end;padding-right:5%;background:linear-gradient(90deg,transparent,var(--c) 30%);-webkit-clip-path:polygon(0 0,100% 0,93% 100%,0 100%);clip-path:polygon(0 0,100% 0,93% 100%,0 100%);animation-name:vs-left}
+  .vs-right{justify-content:flex-start;padding-left:5%;background:linear-gradient(270deg,transparent,var(--c) 30%);-webkit-clip-path:polygon(7% 0,100% 0,100% 100%,0 100%);clip-path:polygon(7% 0,100% 0,100% 100%,0 100%);animation-name:vs-right}
+  .vs-name{font-size:min(70px,calc(var(--rh) * .42),calc(36vw / (var(--n) + .6)));font-weight:900;font-style:italic;line-height:1.15;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 .25em;text-shadow:var(--ol),4px 5px 0 var(--ink)}
+  .vs-mark{position:relative;z-index:1;flex:0 0 auto;width:clamp(64px,13vw,170px);text-align:center;font-size:min(110px,calc(var(--rh) * .62),12vw);font-weight:900;font-style:italic;line-height:1;color:#feca57;text-shadow:var(--ol),5px 6px 0 #ff4fa3;transform:rotate(-8deg);animation:vs-mark var(--d) linear both;animation-delay:calc(var(--i) * 70ms)}
+  .vs-mark::before{content:'';position:absolute;z-index:-1;left:50%;top:50%;width:1.15em;height:1.7em;margin:-.85em 0 0 -.575em;background:linear-gradient(180deg,#fff,#48dbfb);-webkit-clip-path:polygon(62% 0,18% 56%,46% 56%,32% 100%,84% 38%,56% 38%,78% 0);clip-path:polygon(62% 0,18% 56%,46% 56%,32% 100%,84% 38%,56% 38%,78% 0);animation:vs-bolt var(--d) linear both;animation-delay:inherit}
+  .vs.final .vs-mark{color:#ffd32a;text-shadow:var(--ol),5px 6px 0 #e8132e}
+  .vs-wrap{position:relative;width:100%}
+  .vs-more{position:absolute;z-index:2;right:14px;top:100%;margin-top:-6px;font-size:clamp(14px,2.4vw,20px);font-weight:900;font-style:italic;white-space:nowrap;color:var(--ink);background:#48dbfb;border-radius:999px;padding:3px 14px;box-shadow:0 0 0 3px var(--ink),3px 4px 0 var(--ink);animation:vs-head var(--d) cubic-bezier(.34,1.56,.64,1) both}
+  @media (max-width: 600px) {
+    .vs-name.long{white-space:normal;word-break:break-all;line-height:1.08;font-size:min(70px,calc(var(--rh) * .3),calc(36vw / (var(--n2) + .6)))}
+    .vs-left .vs-name.long{text-align:right}
+  }
+  @keyframes vs-band{0%{transform:scaleY(0)}10%{transform:scaleY(1.06)}14%{transform:scaleY(1)}86%{transform:scaleY(1);opacity:1}100%{transform:scaleY(0);opacity:0}}
+  @keyframes vs-flash{0%,26%{opacity:0}30%{opacity:.5}42%,100%{opacity:0}}
+  @keyframes vs-head{0%,6%{transform:scale(0);opacity:0}16%{transform:scale(1);opacity:1}86%{transform:scale(1);opacity:1}100%{transform:scale(1);opacity:0}}
+  @keyframes vs-left{0%,8%{transform:translateX(-110%)}24%{transform:translateX(3%)}30%{transform:translateX(0)}86%{transform:translateX(0);opacity:1}100%{transform:translateX(-40%);opacity:0}}
+  @keyframes vs-right{0%,8%{transform:translateX(110%)}24%{transform:translateX(-3%)}30%{transform:translateX(0)}86%{transform:translateX(0);opacity:1}100%{transform:translateX(40%);opacity:0}}
+  @keyframes vs-mark{0%,24%{transform:scale(3) rotate(-14deg);opacity:0}32%{transform:scale(.86) rotate(-8deg);opacity:1}37%{transform:scale(1.12) rotate(-8deg)}42%{transform:rotate(-8deg)}45%{transform:translate(-4px,3px) rotate(-8deg)}48%{transform:translate(4px,-3px) rotate(-8deg)}51%{transform:translate(-2px,1px) rotate(-8deg)}54%,86%{transform:rotate(-8deg);opacity:1}100%{transform:scale(1.5) rotate(-8deg);opacity:0}}
+  @keyframes vs-bolt{0%,28%{opacity:0}31%{opacity:1}35%{opacity:.25}39%{opacity:1}46%{opacity:.5}50%,86%{opacity:1}100%{opacity:0}}
+
+  /* 紙吹雪。1まいずつ transform だけで動いて、終わったら消える */
+  .cf-batch{position:absolute;inset:0}
+  .cf{position:absolute;display:block;width:9px;height:14px;margin:-7px 0 0 -4px;border-radius:2px;font-style:normal}
+  .cf.round{width:10px;height:10px;border-radius:50%}
+  .cf.ribbon{width:5px;height:20px}
+  .cf.emoji{width:auto;height:auto;font-size:20px;line-height:1;background:none}
+  .cf.burst{animation:cf-burst var(--t) linear forwards}
+  .cf.rain{top:-30px;animation:cf-rain var(--t) linear both}
+  @keyframes cf-burst{0%{transform:translate(0,0) rotate(0) scale(.4);opacity:1;animation-timing-function:cubic-bezier(.15,.7,.4,1)}38%{transform:translate(calc(var(--dx) * .8),var(--dy)) rotate(calc(var(--r) * .4)) scale(1);opacity:1;animation-timing-function:cubic-bezier(.5,0,.9,.6)}100%{transform:translate(var(--dx),calc(var(--dy) + var(--fall))) rotate(var(--r)) scale(1);opacity:0}}
+  @keyframes cf-rain{0%{transform:translate(0,0) rotate3d(1,1,0,0deg)}50%{transform:translate(var(--dx),55vh) rotate3d(1,1,0,calc(var(--r) * .5))}100%{transform:translate(calc(var(--dx) * -.3),112vh) rotate3d(1,1,0,var(--r))}}
+
+  /* ⭐ が変わったプレイヤーのチップを ぽよんと */
+  .stat-line.score .stat-value{display:inline-block}
+  .stat-line.score.bump .stat-value{animation:score-bump .7s cubic-bezier(.34,1.56,.64,1)}
+  .player-info-item.bump{animation:item-glow .9s ease-out}
+  @keyframes score-bump{0%{transform:scale(1)}30%{transform:scale(1.7);color:#fff;text-shadow:0 0 12px #feca57}100%{transform:none}}
+  @keyframes item-glow{0%,100%{box-shadow:0 0 0 0 rgba(254,202,87,0)}25%{box-shadow:0 0 0 3px rgba(254,202,87,.9),0 0 18px rgba(254,202,87,.6)}}
 
 
   #notice{position:fixed;top:60px;left:50%;transform:translateX(-50%);width:max-content;max-width:min(92vw,640px);background:rgba(20,26,44,.95);border:1px solid rgba(112,161,255,.4);border-radius:8px;padding:8px 18px;font-size:15px;line-height:1.5;color:#9db8ff;text-align:center;z-index:70;opacity:0;transition:opacity .3s;pointer-events:none}
@@ -150,14 +255,35 @@
 
   /* ボーナス⭐はっぴょう */
   #bonus-stage.hidden,#final-stage.hidden{display:none}
-  #bonus-card{margin:10px 0;padding:18px 12px;border-radius:14px;background:#0a0a10;border:2px solid #feca57;animation:pop .35s ease-out}
-  @keyframes pop{0%{transform:scale(.7);opacity:0}100%{transform:scale(1);opacity:1}}
-  .bonus-emoji{font-size:56px;line-height:1.1}
-  .bonus-title{font-size:26px;font-weight:900;color:#feca57;margin-top:4px}
+  /* カードが くるっと回って出てくる。中身は順番に ぽん */
+  #bonus-stage{perspective:900px}
+  #bonus-card{position:relative;margin:10px 0;padding:18px 12px;border-radius:14px;border:3px solid transparent;background:linear-gradient(#0f0f18,#0f0f18) padding-box,linear-gradient(135deg,#ff4fa3,#feca57,#48dbfb) border-box;box-shadow:0 0 30px rgba(254,202,87,.25);animation:card-in .6s cubic-bezier(.2,.9,.3,1.2) both}
+  #bonus-card::before,#bonus-card::after{content:'✨';position:absolute;font-size:24px;line-height:1;animation:twinkle .7s ease-in-out .3s 3 both}
+  #bonus-card::before{left:10px;top:10px}
+  #bonus-card::after{right:10px;bottom:10px;animation-delay:.65s}
+  @keyframes card-in{0%{transform:rotateY(-110deg) scale(.5);opacity:0}55%{transform:rotateY(14deg) scale(1.05);opacity:1}78%{transform:rotateY(-5deg) scale(.99)}100%{transform:none;opacity:1}}
+  @keyframes twinkle{0%,100%{transform:scale(.6);opacity:.4}50%{transform:scale(1.25) rotate(20deg);opacity:1}}
+  .bonus-emoji{display:inline-block;font-size:56px;line-height:1.1;animation:emoji-in .7s .15s cubic-bezier(.34,1.56,.64,1) both}
+  .bonus-title{font-size:26px;font-weight:900;font-style:italic;color:#feca57;margin-top:4px;text-shadow:2px 2px 0 #b3001b}
   .bonus-desc{font-size:15px;color:#aaa;margin-top:2px}
   .bonus-winners{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:12px}
-  .bonus-winner{font-size:22px;font-weight:900;color:#fff;padding:4px 14px;border-radius:999px;border:3px solid #fff}
-  .bonus-plus{font-size:28px;font-weight:900;color:#feca57;margin-top:10px}
+  .bonus-winner{font-size:22px;font-weight:900;color:#fff;padding:4px 14px;border-radius:999px;border:3px solid #fff;animation:chip-in .4s cubic-bezier(.34,1.56,.64,1) both;animation-delay:calc(.4s + var(--i,0) * .1s)}
+  .bonus-plus{font-size:28px;font-weight:900;color:#feca57;margin-top:10px;animation:plus-in .5s .6s cubic-bezier(.34,1.56,.64,1) both}
+  @keyframes emoji-in{0%{transform:scale(0) rotate(-200deg)}100%{transform:none}}
+  @keyframes chip-in{0%{transform:translateY(20px) scale(.5);opacity:0}100%{transform:none;opacity:1}}
+  @keyframes plus-in{0%{transform:scale(0);opacity:0}100%{transform:none;opacity:1}}
+
+  /* 結果：かった人の1行、順位が順番に すべりこみ、1いは金色に光る */
+  #winner-line{font-size:max(18px,min(32px,calc(min(420px,80vw) / var(--n,10))));font-weight:900;font-style:italic;line-height:1.3;color:#feca57;margin:-4px 0 4px;overflow-wrap:anywhere;text-shadow:3px 3px 0 #b3001b,0 0 18px rgba(254,202,87,.55);animation:winner-in .7s .1s cubic-bezier(.34,1.56,.64,1) both}
+  #winner-line:empty{display:none}
+  @keyframes winner-in{0%{transform:scale(2.4) rotate(-6deg);opacity:0}100%{transform:none;opacity:1}}
+  .result-row{animation:row-in .45s cubic-bezier(.2,.9,.3,1.1) both;animation-delay:calc(.35s + var(--i,0) * .12s)}
+  @keyframes row-in{0%{transform:translateX(70px) skewX(-10deg);opacity:0}100%{transform:none;opacity:1}}
+  .result-row.first{position:relative;overflow:hidden;border:2px solid #feca57;background:radial-gradient(ellipse 70% 130% at 25% 50%,rgba(254,202,87,.32),rgba(254,202,87,.06) 70%),#17130a;box-shadow:0 0 0 2px rgba(254,202,87,.2),0 0 26px rgba(254,202,87,.5)}
+  .result-row.first::after{content:'';position:absolute;inset:0;pointer-events:none;background:linear-gradient(105deg,transparent 35%,rgba(255,255,255,.45) 50%,transparent 65%);transform:translateX(-110%);animation:shine 1.2s ease-in-out 2;animation-delay:calc(.9s + var(--i,0) * .12s)}
+  .result-row.first .result-rank{display:inline-block;animation:medal .8s cubic-bezier(.34,1.56,.64,1) both;animation-delay:calc(.6s + var(--i,0) * .12s)}
+  @keyframes shine{from{transform:translateX(-110%)}to{transform:translateX(110%)}}
+  @keyframes medal{0%{transform:scale(0) rotate(-360deg)}100%{transform:none}}
   .result-score{font-weight:900;color:#feca57;font-size:20px;min-width:56px;text-align:right}
   .result-name .result-stats{text-align:left;margin-top:2px}
   .result-name .result-player{font-size:20px;font-weight:900}
@@ -188,6 +314,19 @@
     #players-info .stat-value{font-size:13px}
     #right-panel{display:none}
   }
+
+  /* 端末の「視差効果を減らす」：コールは ふわっと出して消すだけ。すべり・ゆれ・光・紙吹雪は出さない */
+  @media (prefers-reduced-motion: reduce) {
+    #stage > *{animation:stage-fade var(--d) ease both !important}
+    #stage > * *,#stage > *::before,#stage > * *::before,#stage > * *::after{animation:none !important}
+    #confetti{display:none}
+    #bonus-card,.bonus-emoji,.bonus-winner,.bonus-plus,#winner-line,.result-row,.result-row.first .result-rank{animation:stage-fade-in .3s ease both !important}
+    .stat-line.score.bump .stat-value,.player-info-item.bump{animation:none}
+    #bonus-card::before,#bonus-card::after{animation:none}
+    .result-row.first::after{display:none}
+  }
+  @keyframes stage-fade{0%{opacity:0}15%{opacity:1}80%{opacity:1}100%{opacity:0}}
+  @keyframes stage-fade-in{from{opacity:0}to{opacity:1}}
 </style>
 </head>
 <body>
@@ -261,7 +400,8 @@
     </div>
   </div>
 </div>
-<div id="turn-notification">ターン 1</div>
+<div id="stage" aria-hidden="true"></div>
+<div id="confetti" aria-hidden="true"></div>
 <div id="notice"></div>
 
 <!-- 開始画面 -->
@@ -335,6 +475,7 @@
     </div>
     <div id="final-stage">
       <h2>🏆 けっか</h2>
+      <div id="winner-line"></div>
       <div id="result-list"></div>
       <button id="replay-btn" type="button">おなじ メンバーで もう1回</button>
       <button id="back-to-setup-btn" class="secondary-btn" type="button">設定に もどる</button>
@@ -344,6 +485,7 @@
 
 <script src="js/engine.js"></script>
 <script src="js/renderer.js"></script>
+<script src="js/stage.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

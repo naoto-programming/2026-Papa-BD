@@ -126,6 +126,43 @@ async function untilTargetPad(page, maxMs = 240000) {
 }
 const logText = (page) => page.locator('#log-panel').innerText();
 
+// 演出の層（#stage）に出たものと、結果画面が出た時刻を window.__stageLog に記録する（page.goto より前に呼ぶ）
+async function recordStage(page) {
+  await page.addInitScript(() => {
+    window.__stageLog = [];
+    document.addEventListener('DOMContentLoaded', () => {
+      const turn = () => document.getElementById('turn-info').textContent;
+      new MutationObserver((muts) => {
+        for (const m of muts) for (const n of m.addedNodes) {
+          if (n.nodeType !== 1) continue;
+          window.__stageLog.push({ kind: 'stage', cls: n.className, text: n.textContent, turn: turn(), t: performance.now(),
+            names: [...n.querySelectorAll('.vs-name')].map((e) => e.textContent) });
+        }
+      }).observe(document.getElementById('stage'), { childList: true });
+      const ov = document.getElementById('result-overlay');
+      new MutationObserver(() => window.__stageLog.push({ kind: 'overlay', shown: !ov.classList.contains('hidden'),
+        bonus: !document.getElementById('bonus-stage').classList.contains('hidden'), t: performance.now() }))
+        .observe(ov, { attributes: true, attributeFilter: ['class'] });
+    });
+  });
+}
+const stageLog = (page) => page.evaluate(() => window.__stageLog);
+
+// 演出の層の中が どれも押せない（pointer-events: none）か、画面のあちこちを押しても演出に当たらないか
+const overlaysBlockNothing = (page) => page.evaluate(() => {
+  const layers = [document.getElementById('stage'), document.getElementById('confetti')];
+  const all = layers.flatMap((l) => [l, ...l.querySelectorAll('*')]);
+  const catching = all.filter((e) => getComputedStyle(e).pointerEvents !== 'none').map((e) => e.className || e.id);
+  const hits = [];
+  for (let i = 1; i < 10; i++) {
+    for (let j = 1; j < 10; j++) {
+      const t = document.elementFromPoint(innerWidth * i / 10, innerHeight * j / 10);
+      if (t && layers.some((l) => l.contains(t))) hits.push(t.className || t.id);
+    }
+  }
+  return { shown: all.length - layers.length, catching, hits };
+});
+
 // ==================== シナリオ ====================
 const scenarios = {
   async loadCheck(page) {
@@ -422,6 +459,201 @@ const scenarios = {
     assert((await reflect.locator('.action-note').innerText()).includes('たまが たりない'), 'はねかえす に理由が出ていない');
     assert(await page.locator('.action-btn[data-action=shoot]').isEnabled(), 'たま 1こ なのに うつ が押せない');
     assert((await page.locator('#ammo-display').innerText()) === '●○○', 'たまの表示が ●○○ ではない');
+  },
+
+  // 「じゅんびOK」のあと、行動ボタンが ぽんと出るときに ちらつかない（明るく→暗く→明るく にならない）。
+  // 使えないボタンは ずっと暗いまま（一瞬でも使えそうに見えない）
+  async actionButtonsDoNotFlicker(page) {
+    await setup(page, { names: ['', ''], mapSize: 5 });
+    await page.waitForSelector('#cover:not(.hidden)', { timeout: 60000 });
+    await sleep(500);
+    const sampling = page.evaluate(() => new Promise((res) => {
+      const btns = [...document.querySelectorAll('.action-btn')];
+      const out = btns.map(() => []);
+      document.getElementById('cover-btn').addEventListener('click', () => {
+        const t0 = performance.now();
+        const tick = () => {
+          btns.forEach((b, i) => out[i].push({ o: Number(getComputedStyle(b).opacity), usable: b.dataset.usable !== '0' }));
+          if (performance.now() - t0 < 700) requestAnimationFrame(tick); else res(out.map((s, i) => ({ action: btns[i].dataset.action, s })));
+        };
+        requestAnimationFrame(tick);
+      }, { once: true });
+    }));
+    await page.click('#cover-btn');
+    const buttons = await sampling;
+    for (const { action, s } of buttons) {
+      const usable = s[s.length - 1].usable;
+      if (!usable) assert(s.every((x) => x.o <= 0.5), `使えない ${action} が一瞬 明るくなる: ${s.map((x) => x.o.toFixed(2)).join(' ')}`);
+      for (let i = 1; i < s.length; i++) {
+        assert(s[i].o >= s[i - 1].o - 0.05, `${action} が ちらつく: ${s.map((x) => x.o.toFixed(2)).join(' ')}`);
+      }
+    }
+  },
+
+  // 向かい合ったターンは、移動のあとに2人の名前の VS カットインが出て、公開の前に「せーの… ドン！」が出る
+  async vsCutInShowsNames(page) {
+    await recordStage(page);
+    const names = ['おじいちゃんだよ', 'ママ'];
+    await setup(page, { names, mapSize: 5, maxTurns: 6 });
+    const start = Date.now();
+    let vs = null;
+    while (Date.now() - start < 60000 && !vs) {
+      const live = await page.evaluate(() => {
+        const box = document.querySelector('#stage .vs');
+        if (!box) return null;
+        return {
+          names: [...box.querySelectorAll('.vs-name')].map((e) => e.textContent),
+          fits: [...box.querySelectorAll('.vs-name')].every((e) => e.scrollWidth <= e.clientWidth + 1),
+          final: !!box.querySelector('.vs-head'),
+          phase: document.getElementById('phase-text').textContent,
+        };
+      });
+      if (live) { vs = live; break; }
+      if (await coverVisible(page)) { await tapCover(page); continue; }
+      if (await enabledActions(page).count() > 0) { await page.locator('.action-btn[data-action=charge]').click({ timeout: 1000 }).catch(() => {}); continue; }
+      await sleep(50);
+    }
+    assert(vs, 'VS カットインが出ない');
+    if (process.env.SCRATCH) await page.screenshot({ path: `${process.env.SCRATCH}/vs.png` });
+    assert(vs.names.length === 2 && names.every((n) => vs.names.includes(n)), `VS の名前がちがう: ${vs.names.join(' / ')}`);
+    assert(vs.fits, 'VS の名前が枠に収まっていない');
+    assert(vs.phase.includes('たいけつ'), `VS のあいだの表示が たいけつ ではない: ${vs.phase}`);
+    const vsTurn = (await stageLog(page)).find((e) => e.kind === 'stage' && e.cls.startsWith('vs')).turn;
+    // 同じターンの公開の前に「せーの… ドン！」
+    while (Date.now() - start < 90000) {
+      if ((await stageLog(page)).some((e) => e.kind === 'stage' && e.cls.includes('call-sene') && e.turn === vsTurn)) break;
+      if (await coverVisible(page)) { await tapCover(page); continue; }
+      if (await enabledActions(page).count() > 0) { await page.locator('.action-btn[data-action=charge]').click({ timeout: 1000 }).catch(() => {}); continue; }
+      await sleep(100);
+    }
+    const sene = (await stageLog(page)).find((e) => e.kind === 'stage' && e.cls.includes('call-sene') && e.turn === vsTurn);
+    assert(sene && sene.text.includes('せーの') && sene.text.includes('ドン'), `「せーの… ドン！」が出ない (${vsTurn})`);
+  },
+
+  // 盤の上の いなずま（playShowdown）は、VS の帯が引いてから始まる（帯の下に隠れて見えない、を防ぐ）。
+  // 最初に VS が出たターンで見る（ファイナル たいけつ の帯は もっと長いので、ふつうの VS の hold を下限にする）
+  async lightningAfterVsBand(page) {
+    await recordStage(page);
+    await page.addInitScript(() => {
+      window.__showdowns = [];
+      document.addEventListener('DOMContentLoaded', () => {
+        const orig = GameRenderer.prototype.playShowdown;
+        GameRenderer.prototype.playShowdown = function (pairs, ...rest) {
+          if (pairs.length) window.__showdowns.push(performance.now());
+          return orig.call(this, pairs, ...rest);
+        };
+      });
+    });
+    await setup(page, { names: ['パパ', 'ママ'], mapSize: 5, maxTurns: 6 });
+    const start = Date.now();
+    let log = [];
+    while (Date.now() - start < 90000) {
+      log = await stageLog(page);
+      const shows = await page.evaluate(() => window.__showdowns.length);
+      if (log.some((e) => e.kind === 'stage' && e.cls.startsWith('vs')) && shows > 0) break;
+      if (await coverVisible(page)) { await tapCover(page); continue; }
+      if (await enabledActions(page).count() > 0) { await page.locator('.action-btn[data-action=charge]').click({ timeout: 1000 }).catch(() => {}); continue; }
+      await sleep(50);
+    }
+    const vsAt = log.find((e) => e.kind === 'stage' && e.cls.startsWith('vs'))?.t;
+    const [sdAt] = await page.evaluate(() => window.__showdowns);
+    assert(vsAt !== undefined && sdAt !== undefined, 'VS か いなずま が出ない');
+    const hold = await page.evaluate(() => Stage.TIMES.vs.hold);
+    assert(sdAt - vsAt >= hold - 50, `いなずまが VS の帯の下で始まっている（VS から ${Math.round(sdAt - vsAt)}ms、帯は ${hold}ms）`);
+  },
+
+  // 1試合のコール: よーい→スタート、ターン N、ラストスパート、ファイナル ターン と ファイナル たいけつ、
+  // 「しゅうりょう〜！」は ボーナス発表より前、結果画面に かった人の1行
+  async callsThroughAGame(page) {
+    await recordStage(page);
+    await setup(page, { names: ['あか', 'あお'], maxTurns: 6 });
+    let bonusSeen = false;
+    await playUntilResult(page, { maxMs: 150000, onBonus: async () => { bonusSeen = true; } });
+    const log = await stageLog(page);
+    const calls = log.filter((e) => e.kind === 'stage');
+    const at = (turn) => calls.filter((e) => e.turn === `ターン ${turn} / 6`);
+    const has = (turn, cls, text) => at(turn).some((e) => e.cls.split(' ').includes(cls) && e.text.includes(text));
+    assert(has(1, 'call-ready', 'よーい') && has(1, 'call-start', 'スタート'), '1ターン目に「よーい… スタート！」が出ない');
+    for (const n of [2, 3, 4]) assert(has(n, 'call-round', `ターン ${n}`), `${n}ターン目のコールが出ない`);
+    assert(has(5, 'call-spurt', 'ラストスパート'), '5ターン目に ラストスパート のコールが出ない');
+    assert(calls.filter((e) => e.cls.includes('call-spurt')).length === 1, 'ラストスパート のコールが1回ではない');
+    assert(has(6, 'call-final', 'ファイナル ターン') && at(6).some((e) => e.text.includes('かならず たいけつ')), '6ターン目に ファイナル ターン のコールが出ない');
+    assert(at(6).some((e) => e.cls === 'vs final' && e.text.includes('ファイナル たいけつ') && e.names.length >= 2), 'さいごのターンに ファイナル たいけつ の VS が出ない');
+    const set = calls.find((e) => e.cls.includes('call-gameset'));
+    const shown = log.find((e) => e.kind === 'overlay' && e.shown);
+    assert(set && set.text.includes('しゅうりょう'), '「しゅうりょう〜！」が出ない');
+    assert(shown && set.t < shown.t, '「しゅうりょう〜！」が 結果画面より前に出ていない');
+    assert(shown.t - set.t >= 1000, `「しゅうりょう〜！」のあと すぐに結果画面が出た (${Math.round(shown.t - set.t)}ms)`);
+    assert(shown.bonus === bonusSeen, `ボーナス発表の有無が合わない (${shown.bonus} / ${bonusSeen})`);
+    // かった人の1行は、いちばん ⭐ が多い人（同点なら全員）
+    const rows = await page.locator('.result-row').evaluateAll((els) => els.map((e) => ({
+      name: e.querySelector('.result-player').textContent, score: Number(e.querySelector('.result-score').textContent.replace('⭐', '')),
+      first: e.classList.contains('first') })));
+    const top = Math.max(...rows.map((r) => r.score));
+    const winners = rows.filter((r) => r.score === top).map((r) => r.name);
+    const line = await page.locator('#winner-line').innerText();
+    if (winners.length === 1) assert(line === `🏆 ${winners[0]} の かち！`, `かった人の1行がちがう: ${line}`);
+    else assert(line === `🏆 ${winners.join('・')} が 1い！`, `同点の1行がちがう: ${line}`);
+    assert(rows.every((r) => r.first === (r.score === top)), '1いの行だけが光っていない');
+    if (process.env.SCRATCH) await page.screenshot({ path: `${process.env.SCRATCH}/winner.png` });
+  },
+
+  // コール・VS・紙吹雪は どのボタンも じゃましない。紙吹雪の中で「もう1回」を押せて、前の試合の演出は消える
+  async callsDoNotBlockTaps(page) {
+    await setup(page, { names: ['', ''], mapSize: 5, maxTurns: 6 });
+    let checked = 0;
+    const start = Date.now();
+    while (Date.now() - start < 150000) {
+      const o = await overlaysBlockNothing(page);
+      assert(o.catching.length === 0, `演出が押せてしまう: ${o.catching.slice(0, 5).join(',')}`);
+      assert(o.hits.length === 0, `演出に指が当たる: ${o.hits.slice(0, 5).join(',')}`);
+      if (o.shown > 0) checked++;
+      if (await page.locator('#result-overlay').isVisible()) break;
+      if (await coverVisible(page)) { await tapCover(page); continue; }
+      if (await enabledActions(page).count() > 0) { await enabledActions(page).first().click({ timeout: 1000 }); continue; }
+      await sleep(100);
+    }
+    assert(checked >= 5, `演出が出ているところを確かめられなかった (${checked})`);
+    // ボーナス発表: 紙吹雪の上からでも「つぎへ」が押せる（timeout つきの click は、上に何かあると失敗する）
+    while (await page.locator('#bonus-stage').isVisible()) {
+      await sleep(450);
+      const o = await overlaysBlockNothing(page);
+      assert(o.hits.length === 0 && o.catching.length === 0, 'ボーナス発表の紙吹雪に指が当たる');
+      await page.locator('#bonus-next-btn').click({ timeout: 2000 });
+    }
+    assert(await page.locator('#final-stage').isVisible(), '順位が出ない');
+    await sleep(450);
+    assert(await page.locator('#confetti .cf').count() > 0, '結果画面で紙吹雪が降っていない');
+    const o = await overlaysBlockNothing(page);
+    assert(o.hits.length === 0 && o.catching.length === 0, '結果画面の紙吹雪に指が当たる');
+    await page.locator('#replay-btn').click({ timeout: 2000 });
+    await sleep(100);
+    assert(await page.locator('#result-overlay').isHidden(), '紙吹雪の中で「もう1回」が押せない');
+    assert(await page.locator('#confetti .cf').count() === 0, '新しい試合でも前の紙吹雪が残っている');
+    const left = await page.locator('#stage > *').evaluateAll((els) => els.map((e) => e.className));
+    assert(left.every((c) => c === 'call call-ready'), `前の試合の演出が残っている: ${left.join(',')}`);
+    assert((await page.locator('#turn-info').innerText()).startsWith('ターン 1'), '新しい試合が始まらない');
+  },
+
+  // 「視差効果を減らす」なら紙吹雪を出さず、コールは ふわっと出すだけ
+  async reducedMotionCalls(page) {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await setup(page, { names: ['', ''], mapSize: 5 });
+    const start = Date.now();
+    let anim = null;
+    while (Date.now() - start < 5000) {
+      anim = await page.evaluate(() => {
+        const c = document.querySelector('#stage .call-start');
+        if (!c) return null;
+        return { root: getComputedStyle(c).animationName, text: getComputedStyle(c.querySelector('.call-text')).animationName };
+      });
+      if (anim) break;
+      await sleep(50);
+    }
+    assert(anim, '「スタート！」が出ない');
+    assert(anim.root === 'stage-fade' && anim.text === 'none', `コールが すべったり 落ちたり している: ${JSON.stringify(anim)}`);
+    await sleep(400);
+    assert(await page.locator('#confetti .cf').count() === 0, '紙吹雪が出ている');
   },
 };
 

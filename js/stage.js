@@ -1,0 +1,312 @@
+// ==================== 演出（コール・VS カットイン・紙吹雪） ====================
+// 画面の上に重ねる DOM の演出。重ねる層（#stage・#confetti）は指で押せない（pointer-events: none）ので、
+// どのボタンのじゃまもしない。出したものは決まった時間で自分で消える。新しい試合を始めるときは clear() でまとめて消す。
+// 動きはすべて CSS のアニメーション（transform と opacity だけ）。ずっと動き続けるものは作らない（タブレットの電池のため）。
+// 端末の「視差効果を減らす」設定なら、コールはふわっと出して消すだけ（CSS）、紙吹雪と ぴょん は出さない。
+
+class Stage {
+  constructor(layer, confettiLayer) {
+    this.layer = layer;
+    this.confettiLayer = confettiLayer;
+    this.timers = new Set();
+    this.epoch = 0; // clear() のたびに増える。古い試合の続きの演出を出さないため
+  }
+
+  // ---------- 決まりごと（DOM を使わない。テストあり） ----------
+
+  // ターンのはじめのコール。さいご > ラストスパート > スタート > ふつう の順に優先する
+  static callFor(currentTurn, maxTurns, spurtTurns) {
+    if (currentTurn === maxTurns - 1) return { kind: 'final', text: 'ファイナル ターン！', sub: 'さいごは かならず たいけつ！' };
+    if (currentTurn === maxTurns - spurtTurns) return { kind: 'spurt', text: '🔥 ラストスパート！', sub: '⭐2ばい' };
+    if (currentTurn === 0) return { kind: 'start', text: 'スタート！', sub: 'ターン 1' };
+    return { kind: 'round', text: `ターン ${currentTurn + 1}`, sub: '' };
+  }
+
+  // VS に出す組。人間が入っている組を先に、あとはエンジンの順のまま。max 組まで出して、残りは数だけ
+  static pickVsPairs(pairs, isHuman, max = Stage.VS_MAX) {
+    const withHuman = pairs.filter((p) => p.some(isHuman));
+    const others = pairs.filter((p) => !p.some(isHuman));
+    const ordered = [...withHuman, ...others];
+    return { shown: ordered.slice(0, max), rest: Math.max(0, ordered.length - max) };
+  }
+
+  // VS カットイン・いなずま・「せーの」を出すか。人間が入った組があるときだけ出す
+  // （CPU どうしの組は盤の上で撃ち合うだけ。向かい合いの確率も人間で数えているので、それに合わせる）
+  static humanShowdown(pairs, isHuman) {
+    return pairs.some((p) => p.some(isHuman));
+  }
+
+  // 結果画面の1行目。rankings は getRankings() の形（[{ player, rank }]）
+  static winnerLine(rankings) {
+    const top = rankings.filter((r) => r.rank === 1).map((r) => r.player.name);
+    if (top.length === 0) return '';
+    if (top.length === 1) return `🏆 ${top[0]} の かち！`;
+    if (top.length === rankings.length && top.length >= 3) return '🎉 みんな 1い！';
+    return `🏆 ${top.join('・')} が 1い！`;
+  }
+
+  // 文字の大きさを合わせるための長さ。空白は半分、絵文字の見た目を変える記号は数えない
+  static textUnits(text, min = 0) {
+    let units = 0;
+    for (const ch of String(text)) {
+      if (ch === '\uFE0F') continue;
+      units += ch === ' ' || ch === '　' ? 0.5 : 1;
+    }
+    return Math.max(min, units);
+  }
+
+  static reducedMotion() {
+    return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  }
+
+  static wait(ms) { return new Promise((r) => setTimeout(r, ms)); }
+
+  static div(className, text) {
+    const node = document.createElement('div');
+    node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  // ---------- 出す・消す ----------
+
+  // ms 後に fn。clear() で取り消される
+  later(fn, ms) {
+    const id = setTimeout(() => { this.timers.delete(id); fn(); }, ms);
+    this.timers.add(id);
+  }
+
+  // node を ms のあいだだけ演出の層に出す
+  showFor(node, ms) {
+    this.layer.append(node);
+    this.later(() => node.remove(), ms);
+  }
+
+  // 出ている演出と予定をすべて消す（新しい試合を始めるとき）
+  clear() {
+    this.epoch++;
+    for (const id of this.timers) clearTimeout(id);
+    this.timers.clear();
+    this.layer.replaceChildren();
+    this.confettiLayer.replaceChildren();
+  }
+
+  // ---------- コール ----------
+
+  // ななめの帯に大きな文字を出すコール。hold ミリ秒たったら resolve する（コールはそのあと消えながら少し残る）
+  call(kind, { text, sub = '', tag = '' }) {
+    const t = Stage.TIMES[kind];
+    const root = Stage.div(`call call-${kind}`);
+    root.style.setProperty('--d', `${t.ms}ms`);
+    root.style.setProperty('--n', Stage.textUnits(text, 4));
+    root.append(Stage.div('call-slash'), Stage.div('call-line'));
+    const body = Stage.div('call-body');
+    if (tag) body.append(Stage.div('call-tag', tag));
+    const textEl = Stage.div('call-text', text);
+    // スマホでは、長いコールは空白のところで2行にする（いちばん長いことばに大きさを合わせる）
+    const words = String(text).split(' ');
+    if (words.length > 1 && Stage.textUnits(text) > 7) {
+      textEl.classList.add('can-wrap');
+      root.style.setProperty('--nw', Math.max(3, ...words.map((w) => Stage.textUnits(w))));
+    }
+    body.append(textEl);
+    if (sub) body.append(Stage.div('call-sub', sub));
+    root.append(body);
+    this.showFor(root, t.ms);
+    return Stage.wait(t.hold);
+  }
+
+  // ターンのはじめのコール（callFor の結果を出す）。1ターン目は「よーい…」から「スタート！」
+  async turnCall(c) {
+    if (c.kind !== 'start') return this.call(c.kind, c);
+    const epoch = this.epoch;
+    await this.call('ready', { text: 'よーい…' });
+    if (epoch !== this.epoch) return undefined;
+    this.later(() => this.burst(innerWidth / 2, innerHeight / 2, 30), 120);
+    return this.call('start', c);
+  }
+
+  // 「せーの… ドン！」（行動を同時に見せる直前）
+  sene() {
+    const t = Stage.TIMES.sene;
+    const root = Stage.div('call call-sene');
+    root.style.setProperty('--d', `${t.ms}ms`);
+    const body = Stage.div('call-body');
+    body.append(Stage.div('sene-a', 'せーの…'), Stage.div('sene-burst'), Stage.div('sene-b', 'ドン！'));
+    root.append(body);
+    this.showFor(root, t.ms);
+    return Stage.wait(t.hold);
+  }
+
+  // 試合終了のコール。紙吹雪を左右から飛ばす
+  gameSet() {
+    const done = this.call('gameset', { text: 'しゅうりょう〜！', tag: 'GAME SET' });
+    this.later(() => {
+      this.burst(0, innerHeight * 0.62, 40, 'right');
+      this.burst(innerWidth, innerHeight * 0.62, 40, 'left');
+    }, 260);
+    return done;
+  }
+
+  // ---------- VS カットイン ----------
+
+  // pairs: [[{ name, color }, { name, color }], ...]（左・右）。rest は出しきれなかった組の数
+  vs(pairs, { final = false, rest = 0 } = {}) {
+    const t = Stage.TIMES[final ? 'vsFinal' : 'vs'];
+    const root = Stage.div(final ? 'vs final' : 'vs');
+    root.style.setProperty('--d', `${t.ms}ms`);
+    root.style.setProperty('--rows', Math.max(1, pairs.length));
+    const band = Stage.div('vs-band');
+    if (final) band.append(Stage.div('vs-head', 'ファイナル たいけつ！'));
+    const rows = Stage.div('vs-rows');
+    const side = (cls, p) => {
+      const box = Stage.div(`vs-side ${cls}`);
+      box.style.setProperty('--c', p.color);
+      const name = Stage.div('vs-name', p.name);
+      const units = Stage.textUnits(p.name, 3);
+      name.style.setProperty('--n', units);
+      name.style.setProperty('--n2', Math.ceil(units / 2)); // スマホで2行にするとき
+      if (units > 5) name.classList.add('long');
+      box.append(name);
+      return box;
+    };
+    pairs.forEach(([a, b], i) => {
+      const row = Stage.div('vs-row');
+      row.style.setProperty('--i', i);
+      row.append(side('vs-left', a), Stage.div('vs-mark', 'VS'), side('vs-right', b));
+      rows.append(row);
+    });
+    band.append(rows);
+    const wrap = Stage.div('vs-wrap');
+    wrap.append(band);
+    if (rest > 0) wrap.append(Stage.div('vs-more', `ほか ${rest}くみ`));
+    root.append(wrap);
+    this.showFor(root, t.ms + Stage.VS_ROW_DELAY * pairs.length);
+    return Stage.wait(t.hold);
+  }
+
+  // ---------- 紙吹雪 ----------
+
+  // 紙1まい。たまに ⭐ や ✨ の絵文字にする
+  static piece(extra) {
+    const p = document.createElement('i');
+    const r = Math.random();
+    if (r < 0.1) {
+      p.className = `cf emoji ${extra}`;
+      p.textContent = Stage.CONFETTI_EMOJI[Math.floor(Math.random() * Stage.CONFETTI_EMOJI.length)];
+    } else {
+      p.className = `cf ${r < 0.35 ? 'round' : r < 0.55 ? 'ribbon' : ''} ${extra}`;
+      p.style.background = Stage.CONFETTI_COLORS[Math.floor(Math.random() * Stage.CONFETTI_COLORS.length)];
+    }
+    return p;
+  }
+
+  // (x, y) から紙吹雪をぱっと飛ばす。dir: 'up'（上に広がる）・'right'・'left'（その向きへ斜め上に）
+  burst(x, y, count = 36, dir = 'up') {
+    if (!this.confettiLayer || Stage.reducedMotion()) return;
+    const batch = Stage.div('cf-batch');
+    const reach = Math.min(1, Math.max(0.55, innerWidth / 900)); // 小さな画面では近くに
+    let longest = 0;
+    for (let i = 0; i < count; i++) {
+      const p = Stage.piece('burst');
+      const base = dir === 'right' ? -55 : dir === 'left' ? -125 : -90;
+      const spread = dir === 'up' ? 75 : 30;
+      const ang = (base + (Math.random() * 2 - 1) * spread) * Math.PI / 180;
+      const dist = (140 + Math.random() * 260) * reach;
+      const t = 1000 + Math.random() * 600;
+      longest = Math.max(longest, t);
+      p.style.left = `${x}px`;
+      p.style.top = `${y}px`;
+      p.style.setProperty('--dx', `${Math.cos(ang) * dist}px`);
+      p.style.setProperty('--dy', `${Math.sin(ang) * dist}px`);
+      p.style.setProperty('--fall', `${(120 + Math.random() * 160) * reach}px`);
+      p.style.setProperty('--r', `${Math.round((Math.random() * 2 - 1) * 720)}deg`);
+      p.style.setProperty('--t', `${Math.round(t)}ms`);
+      batch.append(p);
+    }
+    this.confettiLayer.append(batch);
+    this.later(() => batch.remove(), longest + 100);
+  }
+
+  // node のまん中から紙吹雪
+  burstFrom(node, count = 30) {
+    if (!node) return;
+    const r = node.getBoundingClientRect();
+    this.burst(r.left + r.width / 2, r.top + r.height / 2, count);
+  }
+
+  // 上から紙吹雪を ms のあいだ降らせる（そのあと降りきったら消える）
+  rain(ms = Stage.RAIN_MS) {
+    if (!this.confettiLayer || Stage.reducedMotion()) return;
+    const epoch = this.epoch;
+    const end = performance.now() + ms;
+    const perWave = innerWidth < 600 ? 6 : 10;
+    const wave = () => {
+      if (epoch !== this.epoch) return;
+      const batch = Stage.div('cf-batch');
+      let longest = 0;
+      for (let i = 0; i < perWave; i++) {
+        const p = Stage.piece('rain');
+        const t = 2200 + Math.random() * 1400;
+        const delay = Math.random() * 200;
+        longest = Math.max(longest, t + delay);
+        p.style.left = `${Math.random() * 100}%`;
+        p.style.setProperty('--dx', `${Math.round((Math.random() * 2 - 1) * 80)}px`);
+        p.style.setProperty('--r', `${Math.round((Math.random() * 2 - 1) * 900)}deg`);
+        p.style.setProperty('--t', `${Math.round(t)}ms`);
+        p.style.animationDelay = `${Math.round(delay)}ms`;
+        batch.append(p);
+      }
+      this.confettiLayer.append(batch);
+      this.later(() => batch.remove(), longest + 100);
+      if (performance.now() + Stage.RAIN_GAP_MS < end) this.later(wave, Stage.RAIN_GAP_MS);
+    };
+    wave();
+  }
+
+  // ---------- 小さな ぴょん（Web Animations。終わったら何も残らない） ----------
+
+  // 出てきたボタンなどを順番に はずませる
+  static bounceIn(nodes, step = 30) {
+    if (Stage.reducedMotion()) return;
+    // 明るさ（opacity）は動かさない。押せないあいだの暗さはボタン自身の見た目にまかせる
+    // （ここで明るさも動かすと、押せないボタンが一瞬 明るく見えて ちらつく）
+    [...nodes].forEach((n, i) => n.animate?.([
+      { transform: 'translateY(18px) scale(.6)' },
+      { transform: 'translateY(-4px) scale(1.06)', offset: 0.65 },
+      { transform: 'none' },
+    ], { duration: 280, delay: i * step, easing: 'cubic-bezier(.2,.9,.3,1)', fill: 'backwards' }));
+  }
+
+  // 1つを ぽんと大きくして戻す
+  static pop(node) {
+    if (!node || Stage.reducedMotion()) return;
+    node.animate?.([
+      { transform: 'scale(.6)', opacity: 0 },
+      { transform: 'scale(1.12)', opacity: 1, offset: 0.6 },
+      { transform: 'none', opacity: 1 },
+    ], { duration: 320, easing: 'ease-out' });
+  }
+}
+
+// 出している時間（ms）と、ゲームを待たせる時間（hold）。hold のあとは消えながら次へ進む
+Stage.TIMES = {
+  ready: { ms: 700, hold: 550 },      // よーい…
+  start: { ms: 950, hold: 700 },      // スタート！（1ターン目）
+  round: { ms: 800, hold: 620 },      // ターン N（帯が出ていくのと同時に駒が動きだす）
+  spurt: { ms: 1500, hold: 1350 },    // 🔥 ラストスパート！
+  final: { ms: 2100, hold: 1900 },    // ファイナル ターン！
+  vs: { ms: 950, hold: 880 },         // VS カットイン（帯が引きはじめたら、盤の上の いなずまへ）
+  vsFinal: { ms: 1200, hold: 1120 },  // ファイナル たいけつ！
+  sene: { ms: 650, hold: 420 },       // せーの… ドン！（ドン！のところで吹き出しが出はじめる）
+  gameset: { ms: 1800, hold: 1650 },  // しゅうりょう〜！
+};
+Stage.VS_MAX = 3;           // VS に並べる組の数（ほかは「ほか Nくみ」）
+Stage.VS_ROW_DELAY = 70;    // VS の2組目からの ずらし（CSS と同じ）
+Stage.RAIN_GAP_MS = 220;    // 紙吹雪を降らせる間隔
+Stage.RAIN_MS = 3000;       // 結果画面で紙吹雪を降らせる時間
+Stage.CONFETTI_COLORS = ['#ff4fa3', '#feca57', '#48dbfb', '#2ed573', '#a29bfe', '#ff9f43', '#ffffff', '#ff6b81'];
+Stage.CONFETTI_EMOJI = ['⭐', '✨', '🎉'];
+
+if (typeof module !== 'undefined' && module.exports) module.exports = { Stage };

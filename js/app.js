@@ -12,7 +12,6 @@ const DIR_LABELS = { up: 'うえ', down: 'した', left: 'ひだり', right: '�
 const DIR_ARROWS = { up: '↑', down: '↓', left: '←', right: '→' };
 const LOG_LIMIT = 200;
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const playerColor = (id) => PLAYER_COLORS[parseInt(id.slice(1), 10) % PLAYER_COLORS.length];
 const ammoText = (n) => '●'.repeat(n) + '○'.repeat(Math.max(0, MAX_AMMO - n));
 function el(tag, className, text) {
@@ -36,7 +35,8 @@ class GameApp {
     this.currentChoice = null;
     this.coverPromise = null;
     this.noticeTimer = null;
-    this.bannerTimer = null;
+    this.stage = new Stage(document.getElementById('stage'), document.getElementById('confetti'));
+    this.shownScores = new Map(); // 左の一覧に出している ⭐（変わった人のチップを ぽよんと させるため）
     this.historyTrap = false;
     this.bonusStep = null;
     this.finalShownAt = 0;      // 順位が出た時刻（「けっかを 見る」の2度押し対策）
@@ -154,6 +154,7 @@ class GameApp {
     document.getElementById('setup-overlay').classList.add('hidden');
     document.getElementById('result-overlay').classList.add('hidden');
     this.bonusStep = null;
+    this.stage.clear(); // 前の試合のコール・紙吹雪を消す
     this.game.setupGame(defs, settings.mapSize, { difficulty: settings.difficulty, maxTurns: settings.maxTurns });
     this.timeLimit = settings.timeLimit;
     const timerEl = document.getElementById('timer');
@@ -166,6 +167,7 @@ class GameApp {
     this.renderer.focusId = null;
     this.renderer.resize();
     this.setActionsEnabled(false);
+    this.shownScores = new Map();
     this.updatePlayerInfo();
     this.inGame = true;
     if (!this.historyTrap) {
@@ -178,25 +180,30 @@ class GameApp {
 
   // ==================== ターン進行 ====================
   async runGame(token) {
-    while (token === this.gameToken && this.game.currentTurn < this.game.maxTurns) await this.playTurn();
+    while (token === this.gameToken && this.game.currentTurn < this.game.maxTurns) await this.playTurn(token);
+    if (token !== this.gameToken) return;
+    // 「しゅうりょう〜！」のコールのあとで、ボーナス発表と順位
+    this.setPhase('しあい しゅうりょう！', '#ff4757');
+    await this.stage.gameSet();
     if (token === this.gameToken) this.showResults();
   }
 
-  async playTurn() {
+  // 1ターン分。token は この試合の番号（演出を待っているあいだに新しい試合が始まったら、古い試合の続きは出さない）
+  async playTurn(token) {
     const g = this.game;
+    const alive = () => token === this.gameToken;
     const n = g.currentTurn + 1;
+    const final = g.isFinalTurn();
     this.turnNumber = n;
     document.getElementById('turn-info').textContent = `ターン ${n} / ${g.maxTurns}`;
     document.getElementById('spurt-badge').classList.toggle('hidden', !g.isLastSpurt());
     this.log(`--- ターン ${n} ---`, 'system');
-    if (g.currentTurn === g.maxTurns - LAST_SPURT_TURNS) {
-      this.log('🔥 ラストスパート！ ⭐2ばい', 'system');
-      this.showBanner('🔥 ラストスパート！ ⭐2ばい', 'spurt', 1600);
-      await sleep(1700);
-    } else {
-      this.showBanner(`ターン ${n}`, '', 700);
-      await sleep(400);
-    }
+    // ターンのはじめのコール（1ターン目は「よーい… スタート！」、ラストスパート、さいごのターン）
+    const call = Stage.callFor(g.currentTurn, g.maxTurns, LAST_SPURT_TURNS);
+    if (call.kind === 'spurt') this.log('🔥 ラストスパート！ ⭐2ばい', 'system');
+    if (call.kind === 'final') this.log('🏁 ファイナル ターン！ さいごは かならず たいけつ！', 'system');
+    await this.stage.turnCall(call);
+    if (!alive()) return;
 
     // 移動（1回だけ）。通った ⭐ は動き終わってから拾う
     this.setPhase('いどう中', '#70a1ff');
@@ -208,6 +215,21 @@ class GameApp {
       for (const k of pickups) this.log(`⭐ ${g.players.get(k.id).name} が ほしを ひろった！ +${k.points}`, 'charge');
       this.updatePlayerInfo();
       await this.renderer.playPickups(pickups);
+    }
+
+    // 人間が入った向かい合いの組があれば VS カットイン。帯が引いてから、盤の上で いなずま
+    // （帯は盤の真ん中を覆うので、同時に出すと いなずまが隠れてしまう）
+    const pairs = g.getShowdownPairs();
+    const isHuman = (id) => !g.players.get(id).isCPU;
+    const showdown = Stage.humanShowdown(pairs, isHuman);
+    if (showdown) {
+      const { shown, rest } = Stage.pickVsPairs(pairs, isHuman);
+      const side = (id) => ({ name: g.players.get(id).name, color: playerColor(id) });
+      this.setPhase(final ? 'ファイナル たいけつ！' : 'たいけつ！', '#feca57');
+      await this.stage.vs(shown.map(([a, b]) => [side(a), side(b)]), { final, rest });
+      if (!alive()) return;
+      await this.renderer.playShowdown(pairs, { final });
+      if (!alive()) return;
     }
 
     // 選ぶ人・自動で決まる人を分ける
@@ -240,6 +262,11 @@ class GameApp {
     this.renderer.focusId = null;
     this.clearChooser();
     this.setPhase('けっか はっぴょう', '#ffa502');
+    // 人間が向かい合ったターンは「せーの… ドン！」で いっせいに見せる
+    if (showdown) {
+      await this.stage.sene();
+      if (!alive()) return;
+    }
     const result = g.resolveTurn(actions);
     for (const [id, a] of result.actions) this.log(`${g.players.get(id).name}: ${this.actionName(a)}`, 'move');
     await this.renderer.showReveal(result.actions);
@@ -278,12 +305,14 @@ class GameApp {
     const cover = document.getElementById('cover');
     const btn = document.getElementById('cover-btn');
     const color = player ? playerColor(player.id) : '#70a1ff';
-    document.getElementById('cover-title').textContent = title;
+    const titleEl = document.getElementById('cover-title');
+    titleEl.textContent = title;
     document.getElementById('cover-sub').textContent = sub;
     btn.textContent = label;
     btn.style.background = color;
     cover.style.borderTopColor = color;
     cover.classList.remove('hidden');
+    Stage.pop(titleEl);
     this.setActionsEnabled(false);
     this.renderer.focusId = player ? player.id : null;
     this.setPhase(player ? `${player.name} に わたしてね` : 'みんなで 見る じゅんびOK？', color);
@@ -319,6 +348,7 @@ class GameApp {
       btn.querySelector('.action-note').textContent = note;
     });
     this.hideTargetPad();
+    Stage.bounceIn(document.querySelectorAll('.action-btn')); // COVER_GUARD_MS より早く終わる
     // 「じゅんびOK」の2度押しが下の行動ボタンに当たらないよう、少し待ってから押せるようにする
     this.setActionsEnabled(false);
     return new Promise((resolve) => {
@@ -438,15 +468,6 @@ class GameApp {
     document.getElementById('phase-display-large').style.borderColor = color;
   }
 
-  showBanner(text, cls, ms) {
-    const notif = document.getElementById('turn-notification');
-    notif.textContent = text;
-    notif.classList.toggle('spurt', cls === 'spurt');
-    notif.classList.add('show');
-    clearTimeout(this.bannerTimer);
-    this.bannerTimer = setTimeout(() => notif.classList.remove('show'), ms);
-  }
-
   showNotice(text) {
     const notice = document.getElementById('notice');
     notice.textContent = text;
@@ -459,14 +480,16 @@ class GameApp {
     const panel = document.getElementById('players-info');
     panel.replaceChildren();
     for (const [id, p] of this.game.players) {
-      const item = el('div', 'player-info-item');
+      // ⭐ が変わった人のチップは ぽよんと させる
+      const bumped = this.shownScores.has(id) && this.shownScores.get(id) !== p.score;
+      const item = el('div', bumped ? 'player-info-item bump' : 'player-info-item');
       const nameRow = el('div', 'player-info-name');
       const dot = el('div', 'player-info-color');
       dot.style.background = playerColor(id);
       nameRow.append(dot, el('span', '', p.name + (p.isCPU ? ' 🤖' : '')));
       const stats = el('div', 'player-info-stats');
       for (const [cls, icon, word, value] of [['score', '⭐', '', String(p.score)], ['ammo', '', 'たま', ammoText(p.ammo)]]) {
-        const line = el('div', `stat-line ${cls}`);
+        const line = el('div', `stat-line ${cls}${bumped && cls === 'score' ? ' bump' : ''}`);
         const label = el('span', 'stat-label');
         if (icon) label.append(el('span', '', icon));
         if (word) label.append(el('span', 'stat-word', word));
@@ -476,6 +499,7 @@ class GameApp {
       item.append(nameRow, stats);
       panel.append(item);
     }
+    this.shownScores = new Map([...this.game.players].map(([id, p]) => [id, p.score]));
   }
 
   actionName(action) {
@@ -516,6 +540,9 @@ class GameApp {
       final.classList.remove('hidden');
       this.finalShownAt = performance.now();
       this.updatePlayerInfo();
+      // 紙吹雪を降らせて、かった人の1行から ぱっと
+      this.stage.rain(Stage.RAIN_MS);
+      this.stage.later(() => this.stage.burstFrom(document.getElementById('winner-line'), 40), 350);
     };
     if (awards.length === 0) { showFinal(); return; }
     final.classList.add('hidden');
@@ -527,11 +554,12 @@ class GameApp {
       const a = awards[i];
       const card = document.getElementById('bonus-card');
       const winners = el('div', 'bonus-winners');
-      for (const id of a.winners) {
+      a.winners.forEach((id, k) => {
         const chip = el('span', 'bonus-winner', name(id));
         chip.style.borderColor = playerColor(id);
+        chip.style.setProperty('--i', k);
         winners.append(chip);
-      }
+      });
       card.replaceChildren(
         el('div', 'bonus-emoji', a.emoji),
         el('div', 'bonus-title', a.title),
@@ -545,6 +573,7 @@ class GameApp {
       card.style.animation = '';
       nextBtn.textContent = i === awards.length - 1 ? 'けっかを 見る' : 'つぎへ';
       shownAt = performance.now();
+      this.stage.later(() => this.stage.burstFrom(card, 32), 330); // カードが回りきったところで紙吹雪
     };
     this.bonusStep = () => {
       if (performance.now() - shownAt < COVER_GUARD_MS) return;
@@ -558,8 +587,13 @@ class GameApp {
     const list = document.getElementById('result-list');
     list.replaceChildren();
     const medals = ['🥇', '🥈', '🥉'];
-    for (const { player, rank } of this.game.getRankings()) {
-      const row = el('div', 'result-row');
+    const rankings = this.game.getRankings();
+    const winnerLine = document.getElementById('winner-line');
+    winnerLine.textContent = Stage.winnerLine(rankings);
+    winnerLine.style.setProperty('--n', Stage.textUnits(winnerLine.textContent, 8)); // 1行に収まる大きさに
+    rankings.forEach(({ player, rank }, i) => {
+      const row = el('div', rank === 1 ? 'result-row first' : 'result-row');
+      row.style.setProperty('--i', i); // 上から順番に すべりこむ
       const nameBox = el('div', 'result-name');
       nameBox.append(el('div', 'result-player', player.name),
         el('div', 'result-stats', `あてた ${player.landedCount}・あてられた ${player.hitCount}・ひろった ${player.pickupCount}`));
@@ -570,7 +604,7 @@ class GameApp {
         el('span', 'result-score', `⭐${player.score}`),
       );
       list.append(row);
-    }
+    });
   }
 
   log(msg, type = '') {
