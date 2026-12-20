@@ -61,6 +61,15 @@
   #timer{font-size:32px;font-weight:900;color:#ff4757;font-variant-numeric:tabular-nums;min-width:80px;text-align:right}
   #timer.urgent{animation:pulse .4s ease-in-out infinite;color:#ff6b81}
   @keyframes pulse{0%,100%{transform:scale(1)}50%{transform:scale(1.15)}}
+  /* ギミックの チップ（オンの ギミックの 絵だけ、タイトルの となり）。ヘッダーが のびないように 小さく、折り返さない。
+     せまい画面では「Grid Battle」の文字を かくして はばを つくる（js/app.js の showGimmickChips） */
+  #title-box{display:flex;align-items:center;gap:8px;flex-shrink:0}
+  #gimmick-chips{display:flex;gap:3px;flex-shrink:0}
+  #gimmick-chips:empty{display:none}
+  .gimmick-chip{display:flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:8px;font-size:16px;line-height:1;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.18)}
+  @media (max-width: 999px) {
+    #header.with-gimmicks .title-word{display:none}
+  }
 
   /* メインエリア：3カラムレイアウト */
   #main-area{flex:1;display:flex;gap:8px;padding:8px;min-height:0}
@@ -72,8 +81,9 @@
   .player-info-item{background:#0a0a10;border:1px solid #2a2a3a;border-radius:8px;padding:10px;margin-bottom:8px}
   .player-info-name{font-size:15px;font-weight:700;color:#fff;margin-bottom:6px;display:flex;align-items:center;gap:6px}
   .player-info-color{width:16px;height:16px;border-radius:50%;border:2px solid #555}
-  .player-info-stats{font-size:14px;line-height:1.8}
-  .stat-line{display:flex;justify-content:space-between;align-items:center;margin:4px 0}
+  /* ⭐・たま・のこりの まもる の 3行。横持ちの iPad で 4人ぶんが スクロールなしで 入るように つめる */
+  .player-info-stats{font-size:14px;line-height:1.4}
+  .stat-line{display:flex;justify-content:space-between;align-items:center;margin:0}
   .stat-label{color:#888}
   .stat-value{font-weight:700;color:#2ed573;font-size:15px}
   .player-info-item.active{border-color:#ff4757;background:rgba(255,71,87,.08)}
@@ -88,6 +98,13 @@
   .rank-badge.r3{background:#e1a95f;color:#1a1030;box-shadow:none}
   .rank-badge.pop{animation:rank-pop .55s cubic-bezier(.34,1.56,.64,1)}
   @keyframes rank-pop{0%{transform:scale(0) rotate(-30deg)}100%{transform:none}}
+  /* のこりの まもる（「あと N かい」。0 は 赤） */
+  .stat-line.guard .stat-value{color:#c9c3ff}
+  .stat-line.guard.tired .stat-value{color:#ff6b81}
+  /* CPU の「きめた！」：人間が選んでいるあいだ、だれかと ならんだ CPU の チップの 右上に はる シール（公開で はがす） */
+  .player-info-item.ready{border-color:#48dbfb}
+  .ready-sticker{position:absolute;z-index:2;top:-9px;right:-6px;--tf:rotate(6deg);transform:var(--tf);font-size:12px;font-weight:900;line-height:1;white-space:nowrap;padding:3px 7px;border-radius:999px;color:#1a1030;background:#48dbfb;box-shadow:0 0 0 2px #0a0a10;animation:sticker-in .35s cubic-bezier(.34,1.56,.64,1) both}
+  @keyframes sticker-in{0%{transform:var(--tf) scale(0)}100%{transform:var(--tf)}}
 
   /* 中央エリア：フェーズ表示＋盤面 */
   #center-area{flex:1;display:flex;flex-direction:column;min-height:0}
@@ -133,9 +150,15 @@
   .action-btn.powered::after{content:'🔥';position:absolute;top:5px;right:7px;font-size:18px;line-height:1;filter:drop-shadow(0 0 4px rgba(255,140,30,.9))}
   .action-btn.powered .action-note{color:#ffd32a;font-size:15px;font-weight:900;text-shadow:0 0 8px rgba(255,140,30,.6)}
   .action-btn.powered:hover,.action-btn.powered.selected{border-color:#ffd32a}
+  /* ラストスパートの まもるの のこりの数：パワーアップの書き方は そのままに、左上の すみに 小さな札（右上の 🔥 と ならぶ）。
+     書き方の下に 1行 足すと ボタンが のびて 盤が小さくなるので、すみに はる */
+  .note-sub{position:absolute;top:4px;left:4px;font-size:10px;font-weight:900;line-height:1;white-space:nowrap;padding:2px 4px;border-radius:999px;color:#fff;background:rgba(20,10,40,.7);border:1px solid #c9c3ff;text-shadow:none}
+  .action-btn.powered .action-note .note-sub{font-size:10px;color:#fff;text-shadow:none}
   #player-stats-display{display:flex;justify-content:center;align-items:center;gap:20px;padding:8px;background:#12121a;border-radius:10px;border:1px solid #2a2a3a}
   #player-stats-display.idle{visibility:hidden}
   #ammo-display{color:#48dbfb;letter-spacing:2px}
+  #guard-display{color:#c9c3ff}
+  #guard-display.tired{color:#ff6b81}
   #score-display{color:#feca57}
   .stat-item{display:flex;align-items:center;gap:8px}
   .stat-icon{font-size:20px}
@@ -282,6 +305,23 @@
   @keyframes power-card{0%{transform:scale(.25) rotate(-10deg);opacity:0}10%{transform:scale(1.06) rotate(2deg);opacity:1}15%{transform:scale(1) rotate(0)}86%{transform:scale(1);opacity:1}100%{transform:translateY(-30px) scale(.92);opacity:0}}
   @keyframes power-tile{0%,5%{transform:scale(0) rotate(-12deg);opacity:0}13%{transform:scale(1.12) rotate(3deg);opacity:1}18%{transform:none}100%{transform:none;opacity:1}}
 
+  /* ハプニングの ルーレット（3ターンごと、ギミック）：カードの まどで 絵と名前が まわって とまり、なにが おこるかが ぽんと出る。
+     まわすのは js/stage.js の roulette（こま送りは タイマー、ずっと動くものは ない） */
+  .roulette{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:12px;background:radial-gradient(ellipse at center,rgba(20,8,40,.78),rgba(20,8,40,.3) 70%,transparent);animation:roulette-bg var(--d) ease both}
+  .roulette-card{position:relative;width:min(90vw,460px);padding:10px clamp(12px,3vw,22px) 16px;border-radius:20px;text-align:center;background:repeating-linear-gradient(-60deg,rgba(255,255,255,.05) 0 18px,transparent 18px 36px),linear-gradient(180deg,#3a1670,#1a0b36);border:4px solid #feca57;box-shadow:0 0 0 4px var(--ink),0 18px 50px rgba(0,0,0,.6);animation:roulette-card var(--d) cubic-bezier(.2,.9,.3,1) both}
+  .roulette-head{display:inline-block;font-size:clamp(24px,5.4vw,40px);font-weight:900;font-style:italic;line-height:1.15;white-space:nowrap;color:#fff;padding:0 .2em;transform:skewX(-6deg);text-shadow:var(--ol),5px 6px 0 #ff4fa3}
+  .roulette-window{position:relative;margin-top:6px;height:clamp(92px,19vh,136px);overflow:hidden;border-radius:14px;background:#0d0620;border:3px solid #48dbfb;box-shadow:inset 0 0 18px rgba(72,219,251,.35)}
+  .roulette-item{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px}
+  .roulette-emoji{font-size:clamp(34px,7vh,58px);line-height:1.1}
+  .roulette-name{max-width:100%;font-size:min(34px,calc((min(90vw,460px) - 70px) / var(--n)));font-weight:900;line-height:1.2;white-space:nowrap;color:#feca57;padding:0 .2em;text-shadow:2px 2px 0 #7a0010}
+  .roulette-desc{margin-top:10px;font-size:clamp(16px,3.6vw,22px);font-weight:900;line-height:1.35;color:#fff;opacity:0;word-break:keep-all;overflow-wrap:anywhere}
+  .roulette.landed .roulette-window{border-color:#feca57;animation:roulette-land .5s cubic-bezier(.34,1.56,.64,1)}
+  .roulette.landed .roulette-desc{opacity:1;animation:roulette-desc .4s cubic-bezier(.34,1.56,.64,1) both}
+  @keyframes roulette-bg{0%{opacity:0}8%{opacity:1}90%{opacity:1}100%{opacity:0}}
+  @keyframes roulette-card{0%{transform:scale(.3) rotate(-8deg);opacity:0}8%{transform:scale(1.05) rotate(1deg);opacity:1}12%{transform:none}90%{transform:none;opacity:1}100%{transform:translateY(-24px) scale(.94);opacity:0}}
+  @keyframes roulette-land{0%{transform:none}40%{transform:scale(1.07);box-shadow:inset 0 0 18px rgba(254,202,87,.5),0 0 26px rgba(254,202,87,.85)}100%{transform:none}}
+  @keyframes roulette-desc{0%{transform:scale(.4);opacity:0}100%{transform:none;opacity:1}}
+
   /* 紙吹雪。1まいずつ transform だけで動いて、終わったら消える */
   .cf-batch{position:absolute;inset:0}
   .cf{position:absolute;display:block;width:9px;height:14px;margin:-7px 0 0 -4px;border-radius:2px;font-style:normal}
@@ -320,7 +360,20 @@
   .rules summary,.advanced summary{cursor:pointer;color:#70a1ff;font-weight:700}
   .rules ul{padding-left:18px;margin-top:6px}
   .rules .rules-power{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));column-gap:10px;list-style:none;padding:4px 8px;margin:4px 0 2px;border:1px solid rgba(255,159,26,.5);border-radius:8px;background:rgba(255,90,20,.08);color:#ffd32a;font-weight:700}
+  .rules .rules-gimmicks{list-style:none;padding:4px 8px;margin:4px 0 2px;border:1px solid rgba(162,155,254,.5);border-radius:8px;background:rgba(162,155,254,.08);color:#d9d4ff;font-weight:700}
   .advanced .setup-grid{margin-top:6px}
+  /* ギミック（こまかい設定を ひらかなくても 見える。押すたびに オン・オフ） */
+  .setup-section-title.gimmick-title{margin-top:14px}
+  #gimmick-toggles{display:flex;flex-direction:column;gap:6px;margin-top:4px}
+  .modal .gimmick-toggle{display:flex;align-items:center;gap:10px;width:100%;margin:0;padding:8px 10px;text-align:left;letter-spacing:0;background:#0a0a0f;border:2px solid #2a2a3a;border-radius:10px;color:#ccd;transition:border-color .15s,background-color .15s}
+  .modal .gimmick-toggle:hover{background:#12121c;transform:none;box-shadow:none}
+  .modal .gimmick-toggle[aria-pressed=true]{border-color:#feca57;background:rgba(254,202,87,.1)}
+  .gimmick-emoji{flex-shrink:0;font-size:26px;line-height:1}
+  .gimmick-text{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+  .gimmick-name{font-size:15px;font-weight:900;color:#fff}
+  .gimmick-desc{font-size:12px;font-weight:700;line-height:1.35;color:#999;word-break:keep-all;overflow-wrap:anywhere}
+  .gimmick-switch{flex-shrink:0;min-width:46px;text-align:center;font-size:13px;font-weight:900;padding:4px 8px;border-radius:999px;background:#2a2a3a;color:#999}
+  .gimmick-toggle[aria-pressed=true] .gimmick-switch{background:#2ed573;color:#0a1a10}
 
   /* ボーナス⭐はっぴょう */
   #bonus-stage.hidden,#final-stage.hidden{display:none}
@@ -386,6 +439,18 @@
     #players-info .stat-line{margin:0;gap:2px}
     #players-info .stat-word{display:none}
     #players-info .stat-value{font-size:13px}
+    /* のこりの まもるは 数だけ（🛡️2）。チップに 入りきらないときは 次の行へ（となりの チップに はみ出さない）。
+       行の わけかたは チップの はばで きめる（試合の とちゅうで ⭐ が 2けたに なっても 一覧の高さ＝盤の大きさが かわらないように）：
+       ひろい → 1行、ふつう（iPad で 6人など）→ ⭐・たま と まもる の 2行、せまい（スマホで 4〜6人）→ 1つずつ 3行 */
+    /* （はばは チップの 中身の はば。1行に ⭐12 ●○○ 🛡️2 は 約111px、⭐12 ●○○ は 約81px） */
+    #players-info .player-info-item{container:chip / inline-size}
+    #players-info .player-info-stats{flex-wrap:wrap;column-gap:6px;row-gap:0}
+    #players-info .stat-line{justify-content:flex-start}
+    #players-info .gw{display:none}
+    @container chip (max-width: 120px) { .stat-line.guard{flex-basis:100%} }
+    @container chip (max-width: 86px) { .stat-line{flex-basis:100%} }
+    /* 「きめた！」は チップの 下の まん中に（左上の 順位の札と かさならないように） */
+    #players-info .ready-sticker{top:auto;bottom:-5px;right:50%;--tf:translateX(50%) rotate(-3deg);font-size:10px;padding:2px 6px}
     #right-panel{display:none}
   }
 
@@ -404,8 +469,15 @@
     /* ボタンが せまいので、パワーアップの書き方と 🔥 を 少し小さく（「ふせいだら」が1行に入るように） */
     .action-btn.powered .action-note{font-size:13px}
     .action-btn.powered::after{top:3px;right:3px;font-size:14px}
+    .action-btn.powered .action-note .note-sub{top:3px;left:3px}
     #timer{font-size:24px;min-width:52px}
     #timer.no-limit{display:none}
+    /* ギミックの チップは 小さく。選ぶ画面の のこりの まもるは 数だけ（🛡️ 2） */
+    #title-box{gap:4px}
+    #gimmick-chips{gap:2px}
+    .gimmick-chip{width:20px;height:20px;font-size:13px;border-radius:6px}
+    #player-stats-display{gap:12px}
+    #player-stats-display .gw{display:none}
   }
 
   /* 端末の「視差効果を減らす」：コールは ふわっと出して消すだけ。すべり・ゆれ・光・紙吹雪は出さない */
@@ -420,6 +492,7 @@
     /* もり上がりは 色だけ。ふちの ゆらめき・札の光・ゲージや順位の ぴょんは 止める */
     #heat-edge::before{animation:none !important}
     #spurt-badge,.pip.now,.rank-badge.pop{animation:none}
+    .ready-sticker{animation:none}
   }
   @keyframes stage-fade{0%{opacity:0}15%{opacity:1}80%{opacity:1}100%{opacity:0}}
   @keyframes stage-fade-in{from{opacity:0}to{opacity:1}}
@@ -428,7 +501,10 @@
 <body>
 <div id="app">
   <div id="header">
-    <h1>⚔️<span class="title-word"> Grid Battle</span></h1>
+    <div id="title-box">
+      <h1>⚔️<span class="title-word"> Grid Battle</span></h1>
+      <div id="gimmick-chips"></div>
+    </div>
     <div id="turn-box">
       <span id="turn-info">ターン 1 / 8</span>
       <div id="turn-gauge" aria-hidden="true"></div>
@@ -464,6 +540,7 @@
     <div id="player-stats-display">
       <div class="stat-item"><span id="chooser-name"></span></div>
       <div class="stat-item"><span class="stat-label">たま</span><span class="stat-value" id="ammo-display"></span></div>
+      <div class="stat-item"><span class="stat-icon" role="img" aria-label="のこりの まもる">🛡️</span><span class="stat-value" id="guard-display"></span></div>
       <div class="stat-item"><span class="stat-icon">⭐</span><span class="stat-value" id="score-display"></span></div>
     </div>
     <div id="action-buttons">
@@ -480,7 +557,7 @@
       <button class="action-btn" data-action="guard" type="button">
         <span class="action-icon">🛡️</span>
         <span class="action-name">まもる</span>
-        <span class="action-note">たま 0</span>
+        <span class="action-note">あと 2かい</span>
       </button>
       <button class="action-btn" data-action="reflect" type="button">
         <span class="action-icon">🔁</span>
@@ -529,6 +606,8 @@
         </select>
       </label>
     </div>
+    <div class="setup-section-title gimmick-title">ギミック（すきなものを オンに）</div>
+    <div id="gimmick-toggles"></div>
     <details class="advanced">
       <summary>こまかい設定</summary>
       <div class="setup-grid">
@@ -570,6 +649,9 @@
         </li>
         <li>🏁 さいごの ターンは みんな だれかと たいけつ！</li>
         <li>おわったら ボーナス⭐の はっぴょうが あるよ。</li>
+        <li>🎛️ ギミック（はじめの がめんで オンに したときだけ）：
+          <ul id="rules-gimmicks" class="rules-gimmicks"></ul>
+        </li>
       </ul>
     </details>
   </div>

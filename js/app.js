@@ -6,8 +6,10 @@ const MIN_PLAYERS = 2;
 const MAX_PLAYERS = 6;
 const COVER_GUARD_MS = 400; // 目隠し画面・ボーナス発表のボタンは表示直後のこの時間は反応しない（2度押し対策）
 const ACTION_LABELS = { charge: 'ためる', shoot: 'うつ', guard: 'まもる', reflect: 'はねかえす' };
-const ACTION_NOTES = { charge: 'たま +1', shoot: 'たま 1こ', guard: 'たま 0', reflect: 'たま 2こ' };
+// まもるは のこりの数を書く（選ぶときは その人の数。Stage.guardNote）
+const ACTION_NOTES = { charge: 'たま +1', shoot: 'たま 1こ', guard: Stage.guardLeftText(MAX_GUARD_STREAK), reflect: 'たま 2こ' };
 const REASON_NOTES = { ammo: 'たまが たりない', tired: 'つづけて 2かいまで' };
+const GIMMICK_STORE = 'gridBattle.gimmicks'; // ギミックの オン・オフを おぼえておく場所（localStorage）
 const DIR_LABELS = { up: 'うえ', down: 'した', left: 'ひだり', right: 'みぎ' };
 const DIR_ARROWS = { up: '↑', down: '↓', left: '←', right: '→' };
 const LOG_LIMIT = 200;
@@ -20,6 +22,8 @@ function el(tag, className, text) {
   if (text !== undefined) node.textContent = text;
   return node;
 }
+// のこりの まもる「あと N かい」。せまい ところ（スマホ・縦持ちの一覧）では「あと」「かい」を CSS で かくして 数だけ
+const guardParts = (left) => [el('span', 'gw', 'あと '), document.createTextNode(String(left)), el('span', 'gw', 'かい')];
 
 class GameApp {
   constructor() {
@@ -43,7 +47,11 @@ class GameApp {
     this.finalShownAt = 0;      // 順位が出た時刻（「けっかを 見る」の2度押し対策）
     this.padShownAt = 0;        // 「だれを うつ？」が出た時刻（「うつ」の2度押し対策）
     this.actionGuardUntil = 0;  // 「やめる」の2度押しが下の行動ボタンに当たらないように
+    this.cpuReady = null;       // 人間が選んでいるあいだ「きめた！」を はる CPU（Set）。公開で はがす
+    this.gimmickOn = this.loadGimmicks(); // 開始画面の ギミックの オン・オフ（前に えらんだもの）
     this.setupEventListeners();
+    this.buildGimmickToggles();
+    this.buildGimmickRules();
     this.addPlayerRow('human');
     this.addPlayerRow('human');
     this.renderer.start();
@@ -58,6 +66,8 @@ class GameApp {
       if (!finalReady()) return;
       this.stage.clear(); // 結果画面の紙吹雪を 設定画面に のこさない
       this.showHeat(null);
+      this.showGimmickChips([]); // ギミックの チップと「きめた！」も のこさない（次の試合で 作りなおす）
+      this.setCpuReady(null);
       document.getElementById('result-overlay').classList.add('hidden');
       document.getElementById('setup-overlay').classList.remove('hidden');
     });
@@ -151,8 +161,66 @@ class GameApp {
     const mapSize = sizeValue === 'auto' ? GameManager.mapSizeFor(defs.length) : parseInt(sizeValue, 10);
     return {
       defs,
-      settings: { mapSize, maxTurns: num('max-turns'), timeLimit: num('time-limit'), difficulty: document.getElementById('cpu-difficulty').value },
+      settings: { mapSize, maxTurns: num('max-turns'), timeLimit: num('time-limit'), difficulty: document.getElementById('cpu-difficulty').value,
+        gimmicks: { ...this.gimmickOn } },
     };
+  }
+
+  // ==================== ギミック（設定で オン・オフ） ====================
+  // 前に えらんだ オン・オフ。localStorage が使えない・こわれているときは ぜんぶ オフ
+  loadGimmicks() {
+    let raw = null;
+    try { raw = localStorage.getItem(GIMMICK_STORE); } catch (e) { raw = null; }
+    return Stage.parseGimmicks(raw, GIMMICKS);
+  }
+
+  saveGimmicks() {
+    try { localStorage.setItem(GIMMICK_STORE, JSON.stringify(this.gimmickOn)); } catch (e) { /* おぼえられなくても あそべる */ }
+  }
+
+  // 開始画面の ギミックの ボタン（GIMMICKS から作る）。押すたびに オン・オフして おぼえておく
+  buildGimmickToggles() {
+    const box = document.getElementById('gimmick-toggles');
+    box.replaceChildren(...GIMMICKS.map((g) => {
+      const btn = el('button', 'gimmick-toggle');
+      btn.type = 'button';
+      btn.dataset.key = g.key;
+      const text = el('span', 'gimmick-text');
+      text.append(el('span', 'gimmick-name', g.name), el('span', 'gimmick-desc', g.desc));
+      const sw = el('span', 'gimmick-switch');
+      btn.append(el('span', 'gimmick-emoji', g.emoji), text, sw);
+      const paint = () => {
+        const on = !!this.gimmickOn[g.key];
+        btn.setAttribute('aria-pressed', String(on));
+        sw.textContent = on ? 'オン' : 'オフ';
+      };
+      paint();
+      btn.addEventListener('click', () => {
+        this.gimmickOn = { ...this.gimmickOn, [g.key]: !this.gimmickOn[g.key] };
+        paint();
+        this.saveGimmicks();
+      });
+      return btn;
+    }));
+  }
+
+  // あそびかた の ギミックの行（GIMMICKS から作るので、ふやしたら ここにも出る）
+  buildGimmickRules() {
+    document.getElementById('rules-gimmicks').replaceChildren(...Stage.gimmickRules(GIMMICKS, HAPPENINGS).map((t) => el('li', '', t)));
+  }
+
+  // ヘッダーの ギミックの チップ（絵だけ。名前は title と 読み上げ）。ギミックのない試合では 何も出さない。
+  // せまい画面では「Grid Battle」の文字を かくして、チップの はばを つくる（ヘッダーが 2だんに のびないように）
+  showGimmickChips(chips) {
+    document.getElementById('gimmick-chips').replaceChildren(...chips.map((c) => {
+      const chip = el('span', 'gimmick-chip', c.emoji);
+      chip.dataset.key = c.key;
+      chip.title = c.name;
+      chip.setAttribute('role', 'img');
+      chip.setAttribute('aria-label', c.name);
+      return chip;
+    }));
+    document.getElementById('header').classList.toggle('with-gimmicks', chips.length > 0);
   }
 
   startGame(setup) {
@@ -162,8 +230,8 @@ class GameApp {
     document.getElementById('setup-overlay').classList.add('hidden');
     document.getElementById('result-overlay').classList.add('hidden');
     this.bonusStep = null;
-    this.stage.clear(); // 前の試合のコール・紙吹雪を消す
-    this.game.setupGame(defs, settings.mapSize, { difficulty: settings.difficulty, maxTurns: settings.maxTurns });
+    this.stage.clear(); // 前の試合のコール・紙吹雪・ルーレットを消す
+    this.game.setupGame(defs, settings.mapSize, { difficulty: settings.difficulty, maxTurns: settings.maxTurns, gimmicks: settings.gimmicks });
     this.timeLimit = settings.timeLimit;
     const timerEl = document.getElementById('timer');
     timerEl.classList.toggle('no-limit', this.timeLimit === 0);
@@ -175,6 +243,13 @@ class GameApp {
     this.clearChooser();
     this.resetActionButtons();
     this.renderer.focusId = null;
+    this.cpuReady = null; // 前の試合の「きめた！」を のこさない（一覧は 下の updatePlayerInfo で 作りなおす）
+    this.renderer.setCpuReady(null);
+    // この試合の ギミック（エンジンに わたったもの）を ヘッダーの チップと ログの1行目に
+    this.turnNumber = 1;
+    const chips = Stage.gimmickChips(this.game.gimmicks, GIMMICKS);
+    this.showGimmickChips(chips);
+    if (chips.length) this.log(Stage.gimmickLine(chips), 'system');
     this.renderer.resize();
     this.setActionsEnabled(false);
     this.shownScores = new Map();
@@ -220,16 +295,29 @@ class GameApp {
     await this.stage.turnCall(call);
     if (!alive()) return;
 
-    // 移動（1回だけ）。通った ⭐ は動き終わってから拾う
+    // ハプニング（ギミック）：3ターンごとに、移動の前に ルーレット
+    if (g.isHappeningTurn()) {
+      await this.playHappening(alive);
+      if (!alive()) return;
+    }
+
+    // 移動（1回だけ）。通った ⭐ と たまボックスは 動き終わってから拾う
     this.setPhase('いどう中', '#70a1ff');
     const prev = new Map([...g.players].map(([id, p]) => [id, { ...p.pos }]));
     g.applyMoves(g.computeAutoMoves());
     await this.renderer.playMove(prev, this.actualMoves(prev));
-    const { pickups } = g.collectStars(prev);
+    const { pickups, boxPickups } = g.collectStars(prev);
     if (pickups.length) {
-      for (const k of pickups) this.log(`⭐ ${g.players.get(k.id).name} が ほしを ひろった！ +${k.points}`, 'charge');
-      this.updatePlayerInfo();
+      for (const k of pickups) this.log(Stage.pickupLog(g.players.get(k.id).name, k), 'charge');
+      this.updatePlayerInfo(boxPickups); // たまボックスの たまは 盤で ひろうまで 一覧に出さない
       await this.renderer.playPickups(pickups);
+      if (!alive()) return;
+    }
+    if (boxPickups.length) {
+      for (const b of boxPickups) this.log(Stage.boxLog(g.players.get(b.id).name, b), 'charge');
+      await this.renderer.playBoxPickups(boxPickups);
+      if (!alive()) return;
+      this.updatePlayerInfo();
     }
 
     // 人間が入った向かい合いの組があれば VS カットイン。帯が引いてから、盤の上で いなずま
@@ -247,13 +335,14 @@ class GameApp {
       if (!alive()) return;
     }
 
+    // CPU は 人間が選ぶ前に、その場に合わせて まとめて きめておく（シード・ターン・席で決まるので、人間が何を選んでも かわらない）。
     // 選ぶ人・自動で決まる人を分ける
-    const actions = new Map();
+    const actions = new Map(g.decideCPUActions());
     const choosers = [];
     const unaligned = [];
     const onlyCharge = [];
     for (const [id, p] of g.players) {
-      if (p.isCPU) { actions.set(id, g.getCPUAction(id)); continue; }
+      if (p.isCPU) continue;
       if (g.needsChoice(id)) { choosers.push(id); continue; }
       actions.set(id, { type: 'charge' });
       (g.getAlignedOpponents(id).length === 0 ? unaligned : onlyCharge).push(p.name);
@@ -266,16 +355,21 @@ class GameApp {
       notes.forEach((t) => this.log(t, 'charge'));
     }
 
+    // 人間が選んでいるあいだ、だれかと ならんだ CPU に「きめた！」（盤には ふせたカード）。なにを えらんだかは 公開まで出さない
+    if (choosers.length) this.setCpuReady([...g.players.values()].filter((p) => p.isCPU && g.getAlignedOpponents(p.id).length > 0).map((p) => p.id));
+
     // 選ぶ人に順番に端末を回す
     for (let i = 0; i < choosers.length; i++) {
       const next = i + 1 < choosers.length ? g.players.get(choosers[i + 1]) : null;
       actions.set(choosers[i], await this.askPlayer(choosers[i], next, i === 0));
     }
     if (choosers.length) await this.coverPromise; // 「けっかを 見る」を待つ
+    if (!alive()) return;
 
-    // 公開と解決
+    // 公開と解決（「きめた！」は ここで はがす）
     this.renderer.focusId = null;
     this.clearChooser();
+    if (this.cpuReady) this.setCpuReady(null);
     this.setPhase('けっか はっぴょう', '#ffa502');
     // 人間が向かい合ったターンは「せーの… ドン！」で いっせいに見せる
     if (showdown) {
@@ -301,6 +395,30 @@ class GameApp {
       moves.set(id, { dir, dist: Math.abs(dx) + Math.abs(dy) });
     }
     return moves;
+  }
+
+  // ハプニング：ルーレットが まわって とまってから おこす。盤の演出のあとで ログと 一覧
+  // （ぎゃくてん チャンスの ⭐ も、盤で ぽんと出てから 一覧の ⭐ を ふやす）
+  async playHappening(alive) {
+    const g = this.game;
+    const h = g.rollHappening();
+    this.setPhase('🎲 ハプニング！', '#a29bfe');
+    await this.stage.roulette(HAPPENINGS, h);
+    if (!alive()) return;
+    const detail = g.applyHappening(h.key);
+    await this.renderer.playHappening(detail);
+    if (!alive()) return;
+    const [head, what] = Stage.happeningLog(h, detail, (id) => g.players.get(id).name);
+    this.log(head, 'system');
+    this.log(what, 'charge');
+    this.updatePlayerInfo();
+  }
+
+  // 「きめた！」を はる CPU（ids）。盤には ふせたカード（renderer）、一覧には シール。null で はがす
+  setCpuReady(ids) {
+    this.cpuReady = ids && ids.length ? new Set(ids) : null;
+    this.renderer.setCpuReady(this.cpuReady ? [...this.cpuReady] : null);
+    this.updatePlayerInfo();
   }
 
   // 1人分の選択。最初の人は「○○ の ばん」を出してから、2人目以降は前の人が出した目隠し画面を待ってから選ぶ。
@@ -369,7 +487,12 @@ class GameApp {
       let note = ok ? ACTION_NOTES[type] : REASON_NOTES[reason];
       if (powered) note = boosted.get(type);
       if (ok && full) note = 'もう いっぱい';
-      btn.querySelector('.action-note').textContent = note;
+      // まもるは その人の のこりの数（ラストスパートは パワーアップの書き方のまま、のこりの数は すみの 小さな札）。つかれていたら 理由のまま
+      let sub = '';
+      if (type === 'guard' && ok) ({ text: note, sub } = Stage.guardNote(g.guardsLeft(id), powered ? boosted.get(type) : ''));
+      const noteEl = btn.querySelector('.action-note');
+      noteEl.textContent = note;
+      if (sub) noteEl.append(el('span', 'note-sub', sub));
     });
     this.hideTargetPad();
     Stage.bounceIn(document.querySelectorAll('.action-btn')); // COVER_GUARD_MS より早く終わる
@@ -455,16 +578,30 @@ class GameApp {
     nameEl.textContent = p.name;
     nameEl.style.color = playerColor(p.id);
     document.getElementById('ammo-display').textContent = ammoText(p.ammo);
+    // のこりの まもる（たまの となり）
+    const left = this.game.guardsLeft(p.id);
+    const guardEl = document.getElementById('guard-display');
+    guardEl.replaceChildren(...guardParts(left));
+    guardEl.dataset.guards = String(left);
+    guardEl.classList.toggle('tired', left === 0);
     document.getElementById('score-display').textContent = String(p.score);
-    document.getElementById('player-stats-display').classList.remove('idle');
+    const stats = document.getElementById('player-stats-display');
+    stats.dataset.id = p.id;
+    stats.classList.remove('idle');
   }
 
-  // 選んでいる人がいないときは、前の人の たま・⭐ を残さない
+  // 選んでいる人がいないときは、前の人の たま・まもる・⭐ を残さない
   clearChooser() {
     document.getElementById('chooser-name').textContent = '';
     document.getElementById('ammo-display').textContent = '';
+    const guardEl = document.getElementById('guard-display');
+    guardEl.replaceChildren();
+    delete guardEl.dataset.guards;
+    guardEl.classList.remove('tired');
     document.getElementById('score-display').textContent = '';
-    document.getElementById('player-stats-display').classList.add('idle');
+    const stats = document.getElementById('player-stats-display');
+    delete stats.dataset.id;
+    stats.classList.add('idle');
   }
 
   // ==================== 制限時間 ====================
@@ -532,9 +669,13 @@ class GameApp {
     this.noticeTimer = setTimeout(() => notice.classList.remove('show'), 3000);
   }
 
-  updatePlayerInfo() {
+  // 左の一覧（名前・順位・⭐・たま・のこりの まもる・CPU の「きめた！」）。
+  // pendingBoxes（たまボックスを ひろった [{ id, gain }]）の たまは、盤で ひろう演出が おわるまで ふやさずに出す
+  updatePlayerInfo(pendingBoxes = []) {
     const panel = document.getElementById('players-info');
     panel.replaceChildren();
+    const lag = new Map();
+    for (const b of pendingBoxes) lag.set(b.id, (lag.get(b.id) || 0) + b.gain);
     // 順位の札（👑・2い・3い…）。みんな同じ ⭐ のあいだは出さない。並びは席の順のまま
     const ranks = Stage.rankLabels(this.game.getRankings());
     const rankClass = { '👑': 'first', '2い': 'r2', '3い': 'r3' };
@@ -542,7 +683,11 @@ class GameApp {
       // ⭐ が変わった人のチップは ぽよんと させる
       const bumped = this.shownScores.has(id) && this.shownScores.get(id) !== p.score;
       const rank = ranks.get(id);
-      const item = el('div', ['player-info-item', bumped ? 'bump' : '', rank === '👑' ? 'lead' : ''].filter(Boolean).join(' '));
+      const ready = !!(this.cpuReady && this.cpuReady.has(id));
+      const guards = this.game.guardsLeft(id);
+      const item = el('div', ['player-info-item', bumped ? 'bump' : '', rank === '👑' ? 'lead' : '', ready ? 'ready' : ''].filter(Boolean).join(' '));
+      item.dataset.id = id;
+      item.dataset.guards = String(guards);
       const nameRow = el('div', 'player-info-name');
       const dot = el('div', 'player-info-color');
       dot.style.background = playerColor(id);
@@ -553,15 +698,23 @@ class GameApp {
         nameRow.append(badge);
       }
       const stats = el('div', 'player-info-stats');
-      for (const [cls, icon, word, value] of [['score', '⭐', '', String(p.score)], ['ammo', '', 'たま', ammoText(p.ammo)]]) {
+      const lines = [
+        ['score', '⭐', '', [String(p.score)]],
+        ['ammo', '', 'たま', [ammoText(p.ammo - (lag.get(id) || 0))]],
+        [guards === 0 ? 'guard tired' : 'guard', '🛡️', '', guardParts(guards)], // のこりの まもる（みんなに見える。盤にも出る）
+      ];
+      for (const [cls, icon, word, value] of lines) {
         const line = el('div', `stat-line ${cls}${bumped && cls === 'score' ? ' bump' : ''}`);
         const label = el('span', 'stat-label');
         if (icon) label.append(el('span', '', icon));
         if (word) label.append(el('span', 'stat-word', word));
-        line.append(label, el('span', 'stat-value', value));
+        const v = el('span', 'stat-value');
+        v.append(...value);
+        line.append(label, v);
         stats.append(line);
       }
       item.append(nameRow, stats);
+      if (ready) item.append(el('span', 'ready-sticker', 'きめた！'));
       panel.append(item);
     }
     this.shownScores = new Map([...this.game.players].map(([id, p]) => [id, p.score]));

@@ -103,6 +103,76 @@ class Stage {
     return Math.max(min, units);
   }
 
+  // ---------- のこりの まもる・ギミック・ハプニング（2026-12-20。DOM を使わない。テストあり） ----------
+
+  // のこりの まもる（一覧・選ぶ画面・まもるボタン）
+  static guardLeftText(left) { return `あと ${left}かい`; }
+
+  // まもるボタンの書き方（使えるとき）。ふつうは のこりの数。ラストスパートは パワーアップの書き方のまま、
+  // のこりの数は sub（ボタンの すみの 小さな札。ボタンの高さを かえないように）
+  static guardNote(left, powerNote = '') {
+    if (powerNote) return { text: powerNote, sub: Stage.guardLeftText(left) };
+    return { text: Stage.guardLeftText(left), sub: '' };
+  }
+
+  // 試合中に出す ギミックのチップ。on は game.gimmicks（{ bigStar: true, … }）、list は GIMMICKS。オンのものだけ、list の順
+  static gimmickChips(on, list) {
+    return (list || []).filter((g) => !!(on && on[g.key])).map((g) => ({ key: g.key, emoji: g.emoji, name: g.name }));
+  }
+
+  // ログの1行目（オンの ギミック）。なにも オンでなければ ''
+  static gimmickLine(chips) {
+    return chips.length ? `🎛️ ギミック： ${chips.map((c) => `${c.emoji} ${c.name}`).join('・')}` : '';
+  }
+
+  // おぼえておいた ギミックの オン・オフ（localStorage の文字）を読む。list の key が ぜんぶそろう。true だけが オン。
+  // 何もない・こわれているときは ぜんぶ オフ
+  static parseGimmicks(raw, list) {
+    let data = null;
+    try { data = JSON.parse(raw); } catch (e) { data = null; }
+    if (!data || typeof data !== 'object' || Array.isArray(data)) data = {};
+    return Object.fromEntries((list || []).map((g) => [g.key, data[g.key] === true]));
+  }
+
+  // あそびかた の ギミックの行（GIMMICKS から作る。ハプニングは ルーレットに出るものも書く）
+  static gimmickRules(gimmicks, happenings = []) {
+    return gimmicks.map((g) => {
+      const line = `${g.emoji} ${g.name}：${g.desc}`;
+      if (g.key !== 'happening' || !happenings.length) return line;
+      return `${line}（${happenings.map((h) => `${h.emoji} ${h.name}`).join('・')}）`;
+    });
+  }
+
+  // ハプニングの ルーレットの こま送り。count こを じゅんばんに 2しゅう以上 まわして target で とまる。
+  // at は はじめからの ms（さいごが spin）。だんだん ゆっくりに なる
+  static rouletteSteps(count, target, spin = Stage.ROULETTE_SPIN) {
+    if (count <= 0) return [];
+    const n = 2 * count + target + 1;
+    return Array.from({ length: n }, (_, k) => ({ index: k % count, at: Math.round(spin * Math.pow(k / (n - 1), 1.7)) }));
+  }
+
+  // ハプニングの ログ（見出しと、なにが おきたか）。h は HAPPENINGS の1つ、detail は applyHappening の結果
+  static happeningLog(h, detail, nameOf) {
+    const head = `🎲 ハプニング！ ${h.emoji} ${h.name}`;
+    const d = detail || {};
+    let what = h.desc;
+    if (h.key === 'starRain') {
+      const n = (d.stars || []).length;
+      what = n ? `⭐が ${n}こ ふってきた！` : '⭐は ふってこなかった…';
+    } else if (h.key === 'fullAmmo') what = 'みんなの たまが まんたんに なった！';
+    else if (h.key === 'shuffle') what = 'みんなの ばしょが いれかわった！';
+    else if (h.key === 'comeback') what = `${(d.winners || []).map(nameOf).join('・')} に ⭐+${d.points}！`;
+    return [head, what];
+  }
+
+  // ⭐ を ひろったときの ログ（でか⭐ は 🌟）
+  static pickupLog(name, k) {
+    return k.big ? `🌟 ${name} が でか⭐を ひろった！ +${k.points}` : `⭐ ${name} が ほしを ひろった！ +${k.points}`;
+  }
+
+  // たまボックスを ひろったときの ログ
+  static boxLog(name, b) { return `📦 ${name} が たまボックスを ひろった！ たま +${b.gain}`; }
+
   static reducedMotion() {
     return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
       && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -267,6 +337,51 @@ class Stage {
     return Stage.wait(t.hold);
   }
 
+  // ---------- ハプニングの ルーレット ----------
+
+  // カードの まどで items（HAPPENINGS）の アイコンと名前が まわって、result で とまり、なにが おこるか（desc）を出す。
+  // 「視差効果を減らす」なら まわさずに けっかだけ。hold ミリ秒たったら resolve する
+  roulette(items, result) {
+    const still = Stage.reducedMotion();
+    const t = Stage.TIMES[still ? 'rouletteStill' : 'roulette'];
+    const root = Stage.div('roulette');
+    root.style.setProperty('--d', `${t.ms}ms`);
+    // 名前の大きさは いちばん長い名前に合わせる（まわっているあいだに 大きさが かわらないように）
+    root.style.setProperty('--n', Math.max(4, ...[...items, result].map((it) => Stage.textUnits(it.name))));
+    const card = Stage.div('roulette-card');
+    const win = Stage.div('roulette-window');
+    const item = Stage.div('roulette-item');
+    const emoji = Stage.div('roulette-emoji');
+    const name = Stage.div('roulette-name');
+    item.append(emoji, name);
+    win.append(item);
+    card.append(Stage.div('roulette-head', '🎲 ハプニング！'), win, Stage.div('roulette-desc', result.desc));
+    root.append(card);
+    const show = (it) => { emoji.textContent = it.emoji; name.textContent = it.name; };
+    const land = () => {
+      show(result);
+      root.dataset.result = result.key;
+      root.classList.add('landed');
+    };
+    if (still) {
+      land();
+    } else {
+      const steps = Stage.rouletteSteps(items.length, Math.max(0, items.findIndex((it) => it.key === result.key)));
+      show(steps.length ? items[steps[0].index] : result);
+      steps.slice(1, -1).forEach((s) => this.later(() => {
+        show(items[s.index]);
+        // こま送りのたびに 上から すとんと
+        item.animate?.([{ transform: 'translateY(-30%)', opacity: 0.3 }, { transform: 'none', opacity: 1 }], { duration: 90, easing: 'ease-out' });
+      }, s.at));
+      this.later(() => {
+        land();
+        this.burstFrom(win, 24);
+      }, Stage.ROULETTE_SPIN);
+    }
+    this.showFor(root, t.ms);
+    return Stage.wait(t.hold);
+  }
+
   // ---------- 紙吹雪 ----------
 
   // 紙1まい。たまに ⭐ や ✨ の絵文字にする
@@ -383,7 +498,10 @@ Stage.TIMES = {
   vsFinal: { ms: 1200, hold: 1120 },  // ファイナル たいけつ！
   sene: { ms: 650, hold: 420 },       // せーの… ドン！（ドン！のところで吹き出しが出はじめる）
   gameset: { ms: 1800, hold: 1650 },  // しゅうりょう〜！
+  roulette: { ms: 2400, hold: 2150 }, // ハプニングの ルーレット（ROULETTE_SPIN まわって とまり、なにが おこるかを 読む。ぜんぶで 約2秒）
+  rouletteStill: { ms: 1600, hold: 1350 }, // 視差効果を減らす: まわさずに けっかだけ
 };
+Stage.ROULETTE_SPIN = 1150; // ルーレットが まわっている時間
 Stage.VS_MAX = 3;           // VS に並べる組の数（ほかは「ほか Nくみ」）
 Stage.VS_ROW_DELAY = 70;    // VS の2組目からの ずらし（CSS と同じ）
 Stage.RAIN_GAP_MS = 220;    // 紙吹雪を降らせる間隔

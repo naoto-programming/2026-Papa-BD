@@ -17,7 +17,9 @@ function assert(cond, msg) { if (!cond) throw new Error(msg); }
 // ==================== 共通ヘルパー ====================
 // 開始画面で人数・種類・設定を入れて開始する。names[i] が '' なら名前欄を空にする。
 // mapSize は 'auto'（おまかせ）か 5/7/9。盤の大きさと持ち時間は「こまかい設定」の中にある。
-async function setup(page, { names = ['', ''], types = [], mapSize = 'auto', maxTurns = 6, timeLimit = 0 } = {}) {
+// gimmicks は オンにする ギミックの key の配列（ほかは オフにする）。null なら さわらない（おぼえているまま）。
+// onReady は スタートを押す前に呼ぶ（開始画面を しらべるため）
+async function setup(page, { names = ['', ''], types = [], mapSize = 'auto', maxTurns = 6, timeLimit = 0, gimmicks = null, onReady = null } = {}) {
   await page.goto(BASE);
   await page.waitForSelector('#start-btn');
   let rows = await page.locator('.player-row').count();
@@ -34,6 +36,17 @@ async function setup(page, { names = ['', ''], types = [], mapSize = 'auto', max
     await page.selectOption('#map-size', String(mapSize));
     await page.selectOption('#time-limit', String(timeLimit));
   }
+  if (gimmicks) {
+    const toggles = page.locator('.gimmick-toggle');
+    const n = await toggles.count();
+    assert(n > 0, 'ギミックの ボタンがない');
+    for (let i = 0; i < n; i++) {
+      const t = toggles.nth(i);
+      const on = (await t.getAttribute('aria-pressed')) === 'true';
+      if (on !== gimmicks.includes(await t.getAttribute('data-key'))) await t.click();
+    }
+  }
+  if (onReady) await onReady();
   await page.click('#start-btn');
 }
 
@@ -886,7 +899,526 @@ const scenarios = {
     assert(tied > 0, 'はじめの みんな 0 の ところを 見られなかった');
     assert(differed > 0, '⭐ に差がつかなかった');
   },
+
+  // ==================== ギミック・のこりの まもる・CPU の「きめた！」（2026-12-20） ====================
+
+  // ギミックは 開始画面で オン・オフ（はじめは ぜんぶ オフ、こまかい設定を ひらかなくても見える）。
+  // 再読み込みしても おぼえていて、試合に とどく（ヘッダーの チップと ログの1行目は 試合の ギミックから作る）
+  async gimmickTogglesPersist(page) {
+    page.on('dialog', (d) => d.accept().catch(() => {}));
+    await page.goto(BASE);
+    await page.waitForSelector('#start-btn');
+    const toggles = () => page.locator('.gimmick-toggle').evaluateAll((els) => els.map((e) => ({
+      key: e.dataset.key, on: e.getAttribute('aria-pressed') === 'true', text: e.innerText, shown: e.getBoundingClientRect().height > 0 })));
+    const onKeys = (arr) => arr.filter((x) => x.on).map((x) => x.key).join(',');
+    const list = await page.evaluate(() => GIMMICKS.map(({ key, emoji, name, desc }) => ({ key, emoji, name, desc })));
+    let t = await toggles();
+    assert(t.length === list.length, `ギミックの ボタンが ${list.length}こ ない (${t.length})`);
+    assert(t.every((x) => !x.on), `はじめから オンの ギミックがある: ${onKeys(t)}`);
+    assert(!(await page.locator('details.advanced').evaluate((d) => d.open)) && t.every((x) => x.shown), 'こまかい設定を ひらかないと ギミックが見えない');
+    for (const g of list) {
+      const x = t.find((y) => y.key === g.key);
+      assert(x && x.text.includes(g.emoji) && x.text.includes(g.name) && x.text.includes(g.desc), `${g.name} の ボタンに 絵・名前・せつめいがない: ${x && x.text}`);
+    }
+    await page.click('.gimmick-toggle[data-key=bigStar]');
+    await page.click('.gimmick-toggle[data-key=happening]');
+    t = await toggles();
+    assert(onKeys(t) === 'bigStar,happening', `押しても オンに ならない: ${onKeys(t)}`);
+    if (process.env.SCRATCH) await page.screenshot({ path: `${process.env.SCRATCH}/gimmick-setup.png` });
+    await page.reload();
+    await page.waitForSelector('.gimmick-toggle');
+    t = await toggles();
+    assert(onKeys(t) === 'bigStar,happening', `再読み込みで おぼえていない: ${onKeys(t)}`);
+    // setup() は ページを開き直す。ギミックには さわらないので、おぼえているものが 試合に とどく
+    await setup(page, { names: ['あか', 'あお'], maxTurns: 6 });
+    await page.waitForSelector('#gimmick-chips .gimmick-chip', { timeout: 5000 });
+    const chips = await page.locator('#gimmick-chips .gimmick-chip').evaluateAll((els) => els.map((e) => e.dataset.key));
+    assert(chips.join(',') === 'bigStar,happening', `試合の チップが ちがう: ${chips.join(',')}`);
+    assert(await page.locator('#gimmick-chips').isVisible(), 'ヘッダーの チップが 見えない');
+    const first = await page.locator('#log-panel .log-entry').first().innerText();
+    assert(first.includes('でか⭐') && first.includes('ハプニング') && !first.includes('たまボックス'), `ログの1行目が ギミックではない: ${first}`);
+    if (process.env.SCRATCH) await page.screenshot({ path: `${process.env.SCRATCH}/gimmick-chips.png` });
+    // オフに もどしても おぼえている
+    await page.goto(BASE);
+    await page.waitForSelector('.gimmick-toggle');
+    await page.click('.gimmick-toggle[data-key=bigStar]');
+    await page.reload();
+    await page.waitForSelector('.gimmick-toggle');
+    assert(onKeys(await toggles()) === 'happening', `オフに したのを おぼえていない: ${onKeys(await toggles())}`);
+  },
+
+  // ハプニング オン: 3ターン目の コールのあとに ルーレットが まわって とまり、読んでから 盤の演出（playHappening）、そのあと ログ。
+  // 6ターンの試合では 1回だけ（さいごのターンには出ない）。「おなじ メンバーで もう1回」でも ギミックは そのまま
+  async happeningRoulette(page) {
+    await recordStage(page);
+    await page.addInitScript(() => {
+      window.__spin = []; window.__happen = []; window.__logs = [];
+      document.addEventListener('DOMContentLoaded', () => {
+        const stage = document.getElementById('stage');
+        new MutationObserver(() => {
+          const r = stage.querySelector('.roulette');
+          if (!r) return;
+          const name = r.querySelector('.roulette-name').textContent;
+          const landed = r.classList.contains('landed');
+          const last = window.__spin[window.__spin.length - 1];
+          if (!last || last.name !== name || last.landed !== landed) window.__spin.push({ name, landed, t: performance.now() });
+        }).observe(stage, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+        const orig = GameRenderer.prototype.playHappening;
+        GameRenderer.prototype.playHappening = function (detail) {
+          window.__happen.push({ key: detail && detail.key, t: performance.now(), turn: document.getElementById('turn-info').textContent });
+          return orig.call(this, detail);
+        };
+        new MutationObserver((muts) => { for (const m of muts) for (const n of m.addedNodes) window.__logs.push({ text: n.textContent, t: performance.now() }); })
+          .observe(document.getElementById('log-panel'), { childList: true });
+      });
+    });
+    await setup(page, { names: ['あか', 'あお'], types: ['human', 'cpu'], maxTurns: 6, gimmicks: ['happening'] });
+    let shot = false;
+    const start = Date.now();
+    while (Date.now() - start < 150000) {
+      if (!shot && await page.locator('#stage .roulette.landed').count()) {
+        if (process.env.SCRATCH) await page.screenshot({ path: `${process.env.SCRATCH}/roulette.png` });
+        shot = true;
+      }
+      if (await stepResult(page)) break;
+      if (await page.locator('#result-overlay').isVisible()) continue;
+      if (await coverVisible(page)) { await tapCover(page); continue; }
+      if (await enabledActions(page).count() > 0) { await page.locator('.action-btn[data-action=charge]').click({ timeout: 1000 }).catch(() => {}); continue; }
+      await sleep(60);
+    }
+    assert(await page.locator('#final-stage').isVisible(), '試合が おわらない');
+    const log = await stageLog(page);
+    const roulettes = log.filter((e) => e.kind === 'stage' && e.cls.split(' ').includes('roulette'));
+    assert(roulettes.length === 1 && roulettes[0].turn === 'ターン 3 / 6', `ルーレットが 3ターン目に 1回ではない: ${roulettes.map((e) => e.turn).join(',') || 'なし'}`);
+    const call3 = log.find((e) => e.kind === 'stage' && e.cls.includes('call-round') && e.turn === 'ターン 3 / 6');
+    assert(call3 && call3.t < roulettes[0].t, 'ルーレットが ターンの コールより前に出た');
+    const spin = await page.evaluate(() => window.__spin);
+    const all = await page.evaluate(() => HAPPENINGS.map(({ key, emoji, name }) => ({ key, emoji, name })));
+    const landed = spin.find((s) => s.landed);
+    assert(landed, 'ルーレットが とまらない');
+    const turning = spin.filter((s) => !s.landed);
+    assert(turning.length >= all.length * 2, `ルーレットが まわらない (${turning.length}こま)`);
+    assert(all.every((h) => turning.some((s) => s.name === h.name)), `ルーレットに 出ないものがある: ${[...new Set(turning.map((s) => s.name))].join(',')}`);
+    const spun = landed.t - roulettes[0].t;
+    assert(spun >= 900 && spun <= 1700, `まわっている時間が ちがう (${Math.round(spun)}ms)`);
+    const happen = await page.evaluate(() => window.__happen);
+    assert(happen.length === 1 && happen[0].turn === 'ターン 3 / 6', `盤の ハプニング演出が 3ターン目に 1回ではない: ${JSON.stringify(happen)}`);
+    const h = all.find((x) => x.key === happen[0].key);
+    assert(h && h.name === landed.name, `とまったもの (${landed.name}) と おきたこと (${happen[0].key}) が ちがう`);
+    const hold = await page.evaluate(() => Stage.TIMES.roulette.hold);
+    assert(happen[0].t - roulettes[0].t >= hold - 50, `ルーレットを 読むまえに 盤の演出が はじまった (${Math.round(happen[0].t - roulettes[0].t)}ms)`);
+    const logs = await page.evaluate(() => window.__logs);
+    const lines = logs.filter((l) => l.text.includes('ハプニング！'));
+    assert(lines.length === 1, `ハプニングの ログが 1行ではない: ${lines.map((l) => l.text).join(' / ')}`);
+    assert(lines[0].text.startsWith('[T3]') && lines[0].text.includes(`${h.emoji} ${h.name}`), `ハプニングの ログが ちがう: ${lines[0].text}`);
+    assert(lines[0].t >= happen[0].t, 'ログが 盤の演出より前に出た');
+    const next = logs[logs.indexOf(lines[0]) + 1];
+    assert(next && next.text.startsWith('[T3]') && /ふって|まんたん|いれかわった|⭐\+/.test(next.text), `なにが おきたかの ログがない: ${next && next.text}`);
+    // 「おなじ メンバーで もう1回」でも ギミックは そのまま
+    await sleep(450);
+    await page.locator('#replay-btn').click({ timeout: 2000 });
+    await sleep(300);
+    const chips = await page.locator('#gimmick-chips .gimmick-chip').evaluateAll((els) => els.map((e) => e.dataset.key));
+    assert(chips.join(',') === 'happening', `「もう1回」で ギミックが かわった: ${chips.join(',')}`);
+    assert(await page.locator('#stage .roulette').count() === 0, '新しい試合に ルーレットが のこっている');
+  },
+
+  // 「視差効果を減らす」なら ルーレットは まわさずに けっかだけ（ふわっと出る）。押しても 当たらない
+  async rouletteReducedMotion(page) {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.goto(BASE);
+    await page.waitForSelector('#start-btn');
+    const r = await page.evaluate(async () => {
+      const st = new Stage(document.getElementById('stage'), document.getElementById('confetti'));
+      const target = HAPPENINGS[HAPPENINGS.length - 1];
+      st.roulette(HAPPENINGS, target);
+      const root = document.querySelector('#stage .roulette');
+      const seen = new Set();
+      const t0 = performance.now();
+      while (performance.now() - t0 < 1300) {
+        seen.add(`${root.querySelector('.roulette-name').textContent}${root.classList.contains('landed') ? '（とまった）' : ''}`);
+        await new Promise((res) => requestAnimationFrame(res));
+      }
+      return { seen: [...seen], want: `${target.name}（とまった）`, desc: root.querySelector('.roulette-desc').textContent, wantDesc: target.desc,
+        anim: getComputedStyle(root).animationName, card: getComputedStyle(root.querySelector('.roulette-card')).animationName,
+        pe: [root, ...root.querySelectorAll('*')].every((e) => getComputedStyle(e).pointerEvents === 'none') };
+    });
+    assert(r.seen.length === 1 && r.seen[0] === r.want, `まわっている: ${r.seen.join(' → ')}`);
+    assert(r.desc === r.wantDesc, `せつめいが ちがう: ${r.desc}`);
+    assert(r.anim === 'stage-fade' && r.card === 'none', `ふわっと 出るだけ ではない: ${r.anim} / ${r.card}`);
+    assert(r.pe, 'ルーレットが 押せてしまう');
+    assert(await page.locator('#confetti .cf').count() === 0, '紙吹雪が出ている');
+  },
+
+  // のこりの まもる: 一覧・選ぶ画面・まもるボタンに「あと N かい」。2かい つづけて まもると「つづけて 2かいまで」。
+  // ラストスパートは パワーアップの書き方の下に のこりの数。数は ログの 行動から 数えたものと 合う
+  async guardCountShown(page) {
+    const seen = { one: 0, tired: 0, spurt: 0, listAfterGuard: 0 };
+    for (let game = 0; game < 3 && !(seen.one && seen.tired && seen.spurt && seen.listAfterGuard); game++) {
+      if (game === 0) await setup(page, { names: ['あか', 'あお'], mapSize: 5, maxTurns: 6 });
+      else { await sleep(450); await page.locator('#replay-btn').click({ timeout: 2000 }); }
+      const start = Date.now();
+      let checkedTurn = 0;
+      while (Date.now() - start < 240000) { // 1試合は ふつう 約50秒
+        if (await stepResult(page)) break;
+        if (await page.locator('#result-overlay').isVisible()) continue;
+        // まもった つぎのターンの はじめ: 一覧に あと 1かい（選ぶ前でも見える）
+        const top = await guardListNow(page);
+        if (top.turn > checkedTurn && top.turn > 1) {
+          for (const p of top.items) {
+            const want = guardsFromLog(top.moves, p.name, top.turn);
+            assert(p.n === want && p.text === `あと ${want}かい`, `${top.turn}ターン目: 一覧の ${p.name} が「${p.text}」(${p.n})、ログからは あと ${want}かい`);
+            if (want === 1) seen.listAfterGuard++;
+          }
+          checkedTurn = top.turn;
+        }
+        if (await coverVisible(page)) { await tapCover(page); continue; }
+        if (await enabledActions(page).count() > 0) {
+          const s = await guardNow(page);
+          const want = guardsFromLog(s.moves, s.name, s.turn);
+          const where = `${s.turn}ターン目の ${s.name}`;
+          assert(s.listN === want && s.chooserN === want, `${where}: 一覧 ${s.listN}・選ぶ画面 ${s.chooserN}、ログからは ${want}`);
+          assert(s.chooserText.replace(/\s+/g, ' ').includes(`${want}`), `${where}: 選ぶ画面に のこりの数がない (${s.chooserText})`);
+          if (!s.enabled) {
+            assert(want === 0 && s.main === 'つづけて 2かいまで' && s.sub === '', `${where}: まもれないのに 書き方が ちがう (${s.main} / ${s.sub})`);
+            seen.tired++;
+          } else if (s.spurt) {
+            assert(s.main === 'ふせいだら ⭐+1' && s.sub === `あと ${want}かい`, `${where}: スパートの まもるが ちがう (${s.main} / ${s.sub})`);
+            seen.spurt++;
+          } else {
+            assert(s.main === `あと ${want}かい` && s.sub === '', `${where}: まもるの 書き方が ちがう (${s.main} / ${s.sub})`);
+          }
+          if (s.enabled && want === 1) {
+            seen.one++;
+            if (seen.one === 1 && process.env.SCRATCH) await page.screenshot({ path: `${process.env.SCRATCH}/guard-one.png` });
+          }
+          const guard = page.locator('.action-btn[data-action=guard]:not([disabled])');
+          await (await guard.count() ? guard : page.locator('.action-btn[data-action=charge]')).click({ timeout: 1000 }).catch(() => {});
+          await sleep(150);
+          continue;
+        }
+        await sleep(100);
+      }
+      const where = await page.evaluate(() => `${document.getElementById('turn-info').textContent}・${document.getElementById('phase-text').textContent}`);
+      console.log(`  (${game + 1}試合目: ${Math.round((Date.now() - start) / 1000)}秒・${where})`);
+      assert(await page.locator('#final-stage').isVisible(), `${game + 1}試合目が おわらない (${where})`);
+    }
+    console.log(`  (あと 1かい ${seen.one}・つづけて 2かいまで ${seen.tired}・スパート ${seen.spurt}・一覧 あと 1かい ${seen.listAfterGuard})`);
+    assert(seen.one > 0, 'まもった あとに ボタンの「あと 1かい」を 見られなかった');
+    assert(seen.listAfterGuard > 0, 'まもった あとに 一覧の「あと 1かい」を 見られなかった');
+    assert(seen.tired > 0, '「つづけて 2かいまで」を 見られなかった');
+    assert(seen.spurt > 0, 'スパートの まもるを 見られなかった');
+  },
+
+  // CPU は 人間が選ぶ前に きめている: 人間が選んでいるあいだ、だれかと ならんだ CPU に「きめた！」のシール（盤にも renderer.setCpuReady）。
+  // 公開のときに消える。公開の前に CPU の行動は ログにも どこにも出ない。スマホの縦でも シールは 一覧の枠で切れない
+  async cpuReadyStickers(page) {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.addInitScript(() => {
+      window.__ready = [];
+      document.addEventListener('DOMContentLoaded', () => {
+        const orig = GameRenderer.prototype.setCpuReady;
+        GameRenderer.prototype.setCpuReady = function (ids) {
+          window.__ready.push({ ids: ids ? [...ids] : null, turn: document.getElementById('turn-info').textContent, moves: document.querySelectorAll('#log-panel .log-move').length });
+          return orig.call(this, ids);
+        };
+      });
+    });
+    const names = ['あか', 'みどり', 'きいろ', 'あお', 'ぴんく', 'みずいろ'];
+    await setup(page, { names, types: ['human', 'cpu', 'cpu', 'cpu', 'cpu', 'cpu'], mapSize: 5, maxTurns: 12 });
+    let withStickers = 0, cleared = 0, pending = null;
+    const start = Date.now();
+    while (Date.now() - start < 150000 && cleared < 2) {
+      if (await page.locator('#result-overlay').isVisible()) break;
+      // シールが出ていた ターンの 公開（ログに 行動が出た）あとは、シールも 盤の しるしも 消えている
+      if (pending) {
+        const after = await page.evaluate((turn) => ({
+          moves: [...document.querySelectorAll('#log-panel .log-move')].filter((e) => e.textContent.startsWith(`[T${turn}]`)).length,
+          stickers: document.querySelectorAll('#players-info .ready-sticker').length,
+          last: window.__ready[window.__ready.length - 1],
+        }), pending);
+        if (after.moves > 0) {
+          assert(after.stickers === 0, `${pending}ターン目の 公開のあとも「きめた！」が のこっている`);
+          assert(after.last && after.last.ids === null, `${pending}ターン目の 公開で 盤の しるしを 消していない`);
+          cleared++;
+          pending = null;
+        }
+      }
+      if (await coverVisible(page)) { await tapCover(page); continue; }
+      if (await enabledActions(page).count() > 0) {
+        const s = await page.evaluate(() => {
+          const turn = Number(document.getElementById('turn-info').textContent.match(/ターン (\d+)/)[1]);
+          const panel = document.getElementById('left-panel').getBoundingClientRect();
+          const stickers = [...document.querySelectorAll('#players-info .ready-sticker')].map((st) => {
+            const item = st.closest('.player-info-item');
+            const r = st.getBoundingClientRect();
+            return { id: item.dataset.id, cpu: item.querySelector('.pname').textContent.includes('🤖'), text: st.textContent,
+              inside: r.width > 0 && r.left >= panel.left && r.right <= panel.right && r.top >= panel.top && r.bottom <= panel.bottom,
+              visible: getComputedStyle(st).visibility !== 'hidden' && Number(getComputedStyle(st).opacity) > 0 };
+          });
+          const log = [...document.querySelectorAll('#log-panel .log-entry')].map((e) => e.textContent).filter((t) => t.startsWith(`[T${turn}]`));
+          return { turn, stickers, log, last: window.__ready[window.__ready.length - 1] };
+        });
+        const cpuNames = names.slice(1);
+        const leaked = s.log.filter((l) => cpuNames.some((n) => l.includes(`${n}:`) || l.includes(`${n} 🤖:`)));
+        assert(leaked.length === 0, `${s.turn}ターン目: 公開の前に CPU の行動が ログに出た: ${leaked.join(' / ')}`);
+        assert(!s.log.some((l) => /: (ためる|うつ|まもる|はねかえす)/.test(l)), `${s.turn}ターン目: 公開の前に 行動が ログに出た: ${s.log.join(' / ')}`);
+        if (s.stickers.length) {
+          assert(s.stickers.every((x) => x.cpu && x.text === 'きめた！' && x.visible), `「きめた！」が CPU ではない人に ついている・見えない: ${JSON.stringify(s.stickers)}`);
+          assert(s.stickers.every((x) => x.inside), `「きめた！」が 一覧の枠で 切れている: ${JSON.stringify(s.stickers)}`);
+          const ids = s.stickers.map((x) => x.id).sort().join(',');
+          assert(s.last && s.last.ids && s.last.ids.slice().sort().join(',') === ids, `盤の しるし (${s.last && s.last.ids}) と 一覧の シール (${ids}) が ちがう`);
+          if (withStickers === 0 && process.env.SCRATCH) await page.screenshot({ path: `${process.env.SCRATCH}/cpu-ready-phone.png` });
+          withStickers++;
+          pending = s.turn;
+        }
+        await page.locator('.action-btn[data-action=charge]').click({ timeout: 1000 }).catch(() => {});
+        await sleep(150);
+        continue;
+      }
+      await sleep(80);
+    }
+    console.log(`  (「きめた！」を 見た ${withStickers}かい・公開で 消えた ${cleared}かい)`);
+    assert(withStickers > 0, '人間が選んでいるあいだに「きめた！」が 出なかった');
+    assert(cleared > 0, '公開のあとの「きめた！」を たしかめられなかった');
+  },
+
+  // ギミックが ぜんぶ オフ（はじめのまま）なら、ギミックの ものは 何も出ない（チップ・ログ・ルーレット・盤の演出）
+  async gimmicksOffNoUI(page) {
+    await recordStage(page);
+    await page.addInitScript(() => {
+      window.__gimmickCalls = [];
+      document.addEventListener('DOMContentLoaded', () => {
+        for (const m of ['playHappening', 'playBoxPickups']) {
+          const orig = GameRenderer.prototype[m];
+          GameRenderer.prototype[m] = function (x, ...rest) {
+            if (m === 'playHappening' || (x && x.length)) window.__gimmickCalls.push(m);
+            return orig.call(this, x, ...rest);
+          };
+        }
+      });
+    });
+    await setup(page, { names: ['', ''], types: ['human', 'cpu'], maxTurns: 6 });
+    const pressed = await page.locator('.gimmick-toggle').evaluateAll((els) => els.map((e) => e.getAttribute('aria-pressed')));
+    assert(pressed.length > 0 && pressed.every((p) => p === 'false'), `はじめから オンの ギミックがある: ${pressed.join(',')}`);
+    const start = Date.now();
+    while (Date.now() - start < 120000) {
+      if ((await logText(page)).includes('--- ターン 5 ---')) break;
+      if (await coverVisible(page)) { await tapCover(page); continue; }
+      if (await enabledActions(page).count() > 0) { await page.locator('.action-btn[data-action=charge]').click({ timeout: 1000 }).catch(() => {}); continue; }
+      await sleep(100);
+    }
+    const text = await logText(page);
+    assert(text.includes('--- ターン 5 ---'), '5ターン目まで すすまない');
+    assert(await page.locator('#gimmick-chips .gimmick-chip').count() === 0 && !(await page.locator('#gimmick-chips').isVisible()), 'オフなのに チップが出ている');
+    assert(!(await page.locator('#header').evaluate((h) => h.classList.contains('with-gimmicks'))), 'オフなのに ヘッダーが ギミックの形');
+    assert(await page.locator('#header .title-word').isVisible(), 'オフなのに タイトルの文字が 消えている');
+    for (const word of ['ギミック', 'ハプニング', '📦', '🌟', 'でか⭐', 'たまボックス']) assert(!text.includes(word), `オフなのに ログに「${word}」`);
+    const roulettes = (await stageLog(page)).filter((e) => e.kind === 'stage' && e.cls.includes('roulette'));
+    assert(roulettes.length === 0, 'オフなのに ルーレットが出た');
+    const calls = await page.evaluate(() => window.__gimmickCalls);
+    assert(calls.length === 0, `オフなのに 盤の ギミック演出: ${calls.join(',')}`);
+  },
+
+  // 一覧に のこりの まもるの 行を足しても、横持ちの iPad で 4人ぶんが スクロールなしで 見える（前と同じ）
+  async landscapeListFitsFour(page) {
+    await setup(page, { names: ['おじいちゃんだよ', 'ママ', 'たろう', 'はなこ'], types: ['human', 'cpu', 'cpu', 'cpu'], maxTurns: 8, gimmicks: [] });
+    await page.waitForSelector('#players-info .stat-line.guard');
+    const m = await page.evaluate(() => {
+      const p = document.getElementById('left-panel');
+      const last = [...document.querySelectorAll('#players-info .player-info-item')].pop().getBoundingClientRect();
+      return { need: p.scrollHeight, has: p.clientHeight, lastBottom: last.bottom, panelBottom: p.getBoundingClientRect().bottom };
+    });
+    assert(m.need <= m.has && m.lastBottom <= m.panelBottom, `4人目が 一覧に 入りきらない (${m.need} > ${m.has}px)`);
+  },
+
+  // ギミック・のこりの まもる・ルーレットを足しても、スマホと iPad の 縦・横で はみ出さず、ヘッダーが のびない
+  // （ギミック オフと くらべる。ふつうのターンと、ラストスパートの 🔥 札が出たときの 両方）
+  async gimmickLayouts(page) {
+    page.on('dialog', (d) => d.accept().catch(() => {}));
+    const names = ['おじいちゃんだよ', 'ママ', 'たろう', 'はなこ', 'じろう', 'さぶろう'];
+    await page.goto(BASE);
+    const all = await page.evaluate(() => GIMMICKS.map((g) => g.key));
+    for (const [w, h] of [[390, 844], [844, 390], [820, 1180], [1180, 820], [744, 1133]]) {
+      const size = `${w}x${h}`;
+      await page.setViewportSize({ width: w, height: h });
+      const heights = {};
+      for (const on of [false, true]) {
+        const onReady = on ? async () => {
+          const m = await page.evaluate(() => {
+            const modal = document.querySelector('#setup-overlay .modal');
+            const tg = [...document.querySelectorAll('.gimmick-toggle')];
+            return { over: modal.scrollWidth > modal.clientWidth + 1, fits: tg.every((t) => t.scrollWidth <= t.clientWidth + 1 && t.getBoundingClientRect().right <= modal.getBoundingClientRect().right) };
+          });
+          assert(!m.over && m.fits, `${size}: 開始画面の ギミックが はみ出している`);
+          if (process.env.SCRATCH) {
+            await page.locator('#gimmick-toggles').scrollIntoViewIfNeeded();
+            await page.screenshot({ path: `${process.env.SCRATCH}/layout-setup-${size}.png` });
+          }
+        } : null;
+        await setup(page, { names, types: ['human', 'cpu', 'cpu', 'cpu', 'cpu', 'cpu'], maxTurns: 12, timeLimit: 10, gimmicks: on ? all : [], onReady });
+        await waitForChoice(page);
+        heights[on] = await headerNow(page);
+        assert(!heights[on].overflow, `${size}${on ? ' ギミック' : ''}: ヘッダーの中身が はみ出している: ${heights[on].overflow}`);
+        if (!on) continue;
+        const m = await page.evaluate(() => {
+          const r = (e) => e.getBoundingClientRect();
+          const stats = document.getElementById('player-stats-display');
+          const gd = document.getElementById('guard-display');
+          const note = document.querySelector('.action-btn[data-action=guard] .action-note');
+          const items = [...document.querySelectorAll('#players-info .player-info-item')];
+          return {
+            sw: document.scrollingElement.scrollWidth, iw: innerWidth, ih: innerHeight,
+            chips: document.querySelectorAll('#gimmick-chips .gimmick-chip').length,
+            statsFit: stats.scrollWidth <= stats.clientWidth + 1,
+            guardShown: r(gd).width > 0 && r(gd).right <= r(stats).right + 1,
+            noteFits: note.scrollWidth <= note.clientWidth + 1,
+            listGuard: items.every((it) => { const g = it.querySelector('.stat-line.guard'); return g && r(g).width > 0 && r(g).right <= r(it).right + 1 && r(g).bottom <= r(it).bottom + 1; }),
+            panelBottom: r(document.getElementById('action-panel')).bottom,
+          };
+        });
+        assert(m.sw <= m.iw, `${size}: 横に はみ出している (${m.sw} > ${m.iw})`);
+        assert(m.chips === all.length, `${size}: チップが ${all.length}こ ない (${m.chips})`);
+        assert(m.statsFit && m.guardShown, `${size}: 選ぶ画面の のこりの まもるが はみ出している`);
+        assert(m.noteFits, `${size}: まもるボタンの 書き方が はみ出している`);
+        assert(m.listGuard, `${size}: 一覧の のこりの まもるが チップから はみ出している`);
+        assert(m.panelBottom <= m.ih + 1, `${size}: 行動パネルが 画面から はみ出している`);
+        if (process.env.SCRATCH) await page.screenshot({ path: `${process.env.SCRATCH}/layout-${size}.png` });
+        // ⭐ が 2けたに なっても 一覧の高さ（＝盤の大きさ）が かわらない（縦持ちの チップの 行の わけかた）
+        const grow = await page.evaluate(async () => {
+          const frame = () => new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
+          const panel = document.getElementById('left-panel');
+          const before = panel.getBoundingClientRect().height;
+          document.querySelectorAll('#players-info .stat-line.score .stat-value').forEach((e) => { e.textContent = '88'; });
+          await frame();
+          const after = panel.getBoundingClientRect().height;
+          const fit = [...document.querySelectorAll('#players-info .player-info-item')].every((it) => it.scrollWidth <= it.clientWidth + 1);
+          return { before, after, fit };
+        });
+        assert(grow.after === grow.before, `${size}: ⭐ が 2けたに なると 一覧が のびる (${grow.before} → ${grow.after}px)`);
+        if (w < h) assert(grow.fit, `${size}: ⭐ が 2けたに なると 一覧の チップから はみ出す`);
+        // ラストスパートの まもるボタン（パワーアップの書き方の下に のこりの数）でも はみ出さない。盤は ほとんど 小さくならない
+        const sp = await page.evaluate(async () => {
+          const frame = () => new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
+          const btn = document.querySelector('.action-btn[data-action=guard]');
+          const note = btn.querySelector('.action-note');
+          // まず パワーアップの書き方だけ（前からの ラストスパートの形）。そこに のこりの数を足しても 盤の大きさが かわらないか
+          const { text, sub } = Stage.guardNote(2, Stage.powerUps(SPURT_BONUS)[2].note);
+          note.textContent = text;
+          btn.classList.add('powered');
+          await frame();
+          const before = document.getElementById('game-canvas').getBoundingClientRect().width;
+          const s = document.createElement('span');
+          s.className = 'note-sub';
+          s.textContent = sub;
+          note.append(s);
+          await frame();
+          const after = document.getElementById('game-canvas').getBoundingClientRect().width;
+          const b = btn.getBoundingClientRect(), r = s.getBoundingClientRect(), icon = btn.querySelector('.action-icon').getBoundingClientRect();
+          const fire = getComputedStyle(btn, '::after');
+          const fireLeft = b.right - parseFloat(fire.right) - parseFloat(fire.width);
+          const apart = (p, q) => p.right <= q.left || q.right <= p.left || p.bottom <= q.top || q.bottom <= p.top;
+          return { before, after, fits: note.scrollWidth <= note.clientWidth + 1 && note.getBoundingClientRect().bottom <= btn.getBoundingClientRect().bottom,
+            sub: r.width > 0 && r.left >= b.left && r.top >= b.top && r.right <= fireLeft && r.bottom <= b.bottom && apart(r, icon),
+            bottom: document.getElementById('action-panel').getBoundingClientRect().bottom, ih: innerHeight };
+        });
+        assert(sp.fits, `${size}: スパートの まもるボタンの 書き方が はみ出している`);
+        assert(sp.sub, `${size}: スパートの のこりの数が ボタンから はみ出すか、絵・🔥 に かさなっている`);
+        assert(sp.bottom <= sp.ih + 1, `${size}: スパートで 行動パネルが 画面から はみ出している`);
+        assert(Math.abs(sp.after - sp.before) <= 1, `${size}: スパートの まもるで 盤が 小さくなる (${Math.round(sp.before)} → ${Math.round(sp.after)}px)`);
+        if (process.env.SCRATCH) await page.screenshot({ path: `${process.env.SCRATCH}/layout-spurt-${size}.png` });
+        // ルーレットの カード（いちばん長い名前）も 画面に おさまる
+        const card = await page.evaluate(async () => {
+          const st = new Stage(document.getElementById('stage'), document.getElementById('confetti'));
+          const longest = HAPPENINGS.reduce((a, b) => (Stage.textUnits(b.name) > Stage.textUnits(a.name) ? b : a));
+          st.roulette(HAPPENINGS, longest);
+          await new Promise((res) => setTimeout(res, Stage.ROULETTE_SPIN + 450));
+          const c = document.querySelector('#stage .roulette-card');
+          const r = c.getBoundingClientRect();
+          const parts = [...c.querySelectorAll('.roulette-name, .roulette-head, .roulette-desc')];
+          return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, iw: innerWidth, ih: innerHeight,
+            fits: parts.every((e) => e.scrollWidth <= e.clientWidth + 1), name: c.querySelector('.roulette-name').textContent, want: longest.name };
+        });
+        if (process.env.SCRATCH) await page.screenshot({ path: `${process.env.SCRATCH}/layout-roulette-${size}.png` });
+        assert(card.name === card.want, `${size}: ルーレットが とまらない (${card.name})`);
+        assert(card.left >= 0 && card.top >= 0 && card.right <= card.iw && card.bottom <= card.ih, `${size}: ルーレットの カードが 画面から はみ出す ${JSON.stringify(card)}`);
+        assert(card.fits, `${size}: ルーレットの 文字が はみ出している`);
+      }
+      for (const k of ['normal', 'spurt']) {
+        assert(heights.true[k] <= heights.false[k], `${size}: ギミックを オンにすると ヘッダーが のびる（${k}: ${heights.false[k]} → ${heights.true[k]}px）`);
+      }
+    }
+  },
 };
+
+// 一覧の のこりの まもる（ターンの はじめ）。ログの 行動も いっしょに
+const guardListNow = (page) => page.evaluate(() => ({
+  turn: Number((document.getElementById('turn-info').textContent.match(/ターン (\d+)/) || [0, 0])[1]),
+  items: [...document.querySelectorAll('#players-info .player-info-item')].map((it) => ({
+    name: it.querySelector('.pname').textContent, n: Number(it.dataset.guards),
+    text: (it.querySelector('.stat-line.guard .stat-value') || { innerText: '' }).innerText.replace(/\s+/g, ' ').trim() })),
+  moves: [...document.querySelectorAll('#log-panel .log-move')].map((e) => e.textContent),
+}));
+
+// いま選んでいる人の のこりの まもる（一覧・選ぶ画面・まもるボタン）
+const guardNow = (page) => page.evaluate(() => {
+  const id = document.getElementById('player-stats-display').dataset.id;
+  const item = document.querySelector(`#players-info .player-info-item[data-id="${id}"]`);
+  const btn = document.querySelector('.action-btn[data-action=guard]');
+  const note = btn.querySelector('.action-note');
+  const gd = document.getElementById('guard-display');
+  return {
+    turn: Number(document.getElementById('turn-info').textContent.match(/ターン (\d+)/)[1]),
+    name: document.getElementById('chooser-name').textContent,
+    spurt: !document.getElementById('spurt-badge').classList.contains('hidden'),
+    listN: item ? Number(item.dataset.guards) : NaN,
+    chooserN: Number(gd.dataset.guards), chooserText: gd.innerText,
+    main: [...note.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join(''),
+    sub: note.querySelector('.note-sub')?.textContent || '',
+    enabled: !btn.disabled,
+    moves: [...document.querySelectorAll('#log-panel .log-move')].map((e) => e.textContent),
+  };
+});
+
+// ログの 行動（「[T3] あか: まもる」）から、turn ターン目の はじめの のこりの まもるを 数える（2 から 続けて まもった数を ひく）
+function guardsFromLog(moves, name, turn) {
+  let streak = 0;
+  for (let t = turn - 1; t >= 1; t--) {
+    const line = moves.find((l) => l.startsWith(`[T${t}] ${name}: `));
+    if (line && line.endsWith(': まもる')) streak++;
+    else break;
+  }
+  return Math.max(0, 2 - streak);
+}
+
+// ヘッダーの高さ（ふつうと、ラストスパートの 🔥 札を出したとき）。中身が はみ出していれば その名前
+const headerNow = (page) => page.evaluate(async () => {
+  const frame = () => new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
+  const hdr = document.getElementById('header');
+  const badge = document.getElementById('spurt-badge');
+  const hidden = badge.classList.contains('hidden');
+  const out = {};
+  const box = hdr.getBoundingClientRect();
+  for (const [k, hide] of [['normal', true], ['spurt', false]]) {
+    badge.classList.toggle('hidden', hide);
+    await frame();
+    out[k] = hdr.getBoundingClientRect().height;
+    const bad = [...hdr.querySelectorAll('*')].filter((e) => {
+      const r = e.getBoundingClientRect();
+      return r.width > 0 && (r.left < box.left - 1 || r.right > box.right + 1);
+    }).map((e) => e.id || e.className);
+    const gauge = document.getElementById('turn-gauge');
+    // ななめの ゲージの こまは 1〜2px はみ出して見えるので、それより大きく つまっていたら
+    if (gauge.scrollWidth > gauge.clientWidth + 3) bad.push('turn-gauge（つまっている）');
+    const chips = document.getElementById('gimmick-chips');
+    const turnBox = document.getElementById('turn-box');
+    if (chips && chips.getBoundingClientRect().width > 0 && chips.getBoundingClientRect().right > turnBox.getBoundingClientRect().left + 1) bad.push('gimmick-chips（ターンに かさなる）');
+    if (bad.length && !out.overflow) out.overflow = `${k}: ${bad.join(',')}`;
+  }
+  badge.classList.toggle('hidden', hidden);
+  await frame();
+  return out;
+});
 
 // 人間の たまを 毎ターンの はじめに 1こにする（page.goto より前に呼ぶ）
 async function ammoOneEachTurn(page, ammo = 1) {
@@ -901,13 +1433,16 @@ async function ammoOneEachTurn(page, ammo = 1) {
   }, ammo);
 }
 
-// いまの 行動ボタンの ようす（書いてあること・🔥・押せるか）
+// いまの 行動ボタンの ようす（書いてあること・🔥・押せるか）。
+// note は 大きな書き方だけ、sub は その下の 小さな行（まもるの のこりの数。ラストスパートのとき）
 const buttonsNow = (page) => page.evaluate(() => ({
   turn: document.getElementById('turn-info').textContent,
   spurt: !document.getElementById('spurt-badge').classList.contains('hidden'),
   ammo: document.getElementById('ammo-display').textContent,
   btns: Object.fromEntries([...document.querySelectorAll('.action-btn')].map((b) => [b.dataset.action, {
-    note: b.querySelector('.action-note').textContent, powered: b.classList.contains('powered'), enabled: !b.disabled,
+    note: [...b.querySelector('.action-note').childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join(''),
+    sub: b.querySelector('.action-note .note-sub')?.textContent || '',
+    powered: b.classList.contains('powered'), enabled: !b.disabled,
     flame: getComputedStyle(b, '::after').content.includes('🔥'),
   }])),
 }));
@@ -949,7 +1484,8 @@ for (const name of names) {
     console.log(`PASS ${name}`);
   } catch (e) {
     failed++;
-    console.log(`FAIL ${name}: ${e.message}`);
+    // ページの エラーも いっしょに出す（とまった わけが わかるように）
+    console.log(`FAIL ${name}: ${e.message}${errors.length ? `\n  ページの エラー: ${errors.slice(0, 5).join(' | ')}` : ''}`);
   } finally {
     await context.close().catch(() => {});
   }

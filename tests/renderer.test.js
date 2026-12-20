@@ -558,3 +558,328 @@ test('spurt reflect burns: the reflect effect is fiery', () => {
     assert.ok(rf && rf.fire);
   } finally { r.cancel('resolution'); }
 });
+
+// ==================== ギミックと残りガード・CPU のカード（2026-12-20） ====================
+// 何でも受けつける ctx（描いた fillText を覚えておく）。DOM なしで draw() を通すため
+const fakeCtx = () => {
+  const texts = [];
+  const grad = { addColorStop() {} };
+  const t = {};
+  return new Proxy(t, {
+    get(o, k) {
+      if (k === 'texts') return texts;
+      if (k in o) return o[k];
+      if (k === 'measureText') return (s) => ({ width: String(s).length * 8 });
+      if (typeof k === 'string' && k.startsWith('create')) return () => grad;
+      if (k === 'fillText') return (s) => { texts.push(String(s)); };
+      // 本物のキャンバスと同じく、半径が負なら投げる
+      if (k === 'arc') return (x, y, r) => { if (r < 0) throw new RangeError(`arc radius ${r}`); };
+      if (k === 'ellipse') return (x, y, rx, ry) => { if (rx < 0 || ry < 0) throw new RangeError(`ellipse radius ${rx},${ry}`); };
+      return () => {};
+    },
+    set(o, k, v) { o[k] = v; return true; },
+  });
+};
+const drawable = (g, extra = {}) => Object.assign(bareRenderer(g), {
+  starSeen: new Map(), rankSeen: new Map(), focusId: null, ctx: fakeCtx(), viewSize: 60 * g.mapSize + 32, dpr: 1,
+}, extra);
+// p0 と p1 が向かい合い、p2 は CPU。ギミックはぜんぶオン
+const gimmickGame = () => {
+  const g = new E.GameManager();
+  g.setupGame([{ name: 'A' }, { name: 'B' }, { name: 'C', isCPU: true }], 5, { seed: 'gm', gimmicks: { bigStar: true, ammoBox: true, happening: true } });
+  g.players.get('p0').pos = { x: 0, y: 2 };
+  g.players.get('p1').pos = { x: 4, y: 2 };
+  g.players.get('p2').pos = { x: 2, y: 0 };
+  return g;
+};
+// setTimeout だけ止めた時計で、Promise が いつ resolve するかを見る
+const settled = (p) => { const s = { done: false }; p.then(() => { s.done = true; }); return s; };
+const flush = () => new Promise(res => setImmediate(res));
+
+test('the remaining guards are part of the signature', () => {
+  const g = gimmickGame();
+  const r = drawable(g);
+  const before = r.signature();
+  g.players.get('p1').guardStreak = 1;
+  assert.equal(g.guardsLeft('p1'), 1);
+  assert.notEqual(r.signature(), before, 'a used guard redraws the board');
+  const one = r.signature();
+  g.players.get('p1').guardStreak = 2;
+  assert.notEqual(r.signature(), one);
+});
+
+test('ammo boxes and the big star are part of the signature', () => {
+  const g = gimmickGame();
+  const r = drawable(g);
+  assert.equal(g.boxes.length, 2);
+  assert.equal(g.stars.filter(s => s.big).length, 1);
+  const before = r.signature();
+  const box = g.boxes.pop();
+  assert.notEqual(r.signature(), before, 'a box taken');
+  g.boxes.push(box);
+  assert.equal(r.signature(), before);
+  const big = g.stars.find(s => s.big);
+  big.big = false;
+  assert.notEqual(r.signature(), before, 'the big star is drawn differently');
+});
+
+test('the board draws guard shields, boxes, the big star with its 3 and CPU cards without errors', () => {
+  const g = gimmickGame();
+  const r = drawable(g);
+  r.setCpuReady(['p2']);
+  r.draw();
+  // 「3」は 座標の数字に 2つ（たてと よこ）、でか⭐ に 1つ
+  const threes = () => r.ctx.texts.filter(s => s === '3').length;
+  assert.equal(threes(), 3, 'the 3 on the big star');
+  assert.ok(r.ctx.texts.includes('？'), 'the face-down card');
+  g.players.get('p0').pos = { ...g.boxes[0] }; // 箱の上に立つ
+  g.players.get('p0').ammo = 3;
+  r.ctx.texts.length = 0;
+  r.setCpuReady(null);
+  r.draw();
+  assert.equal(r.ctx.texts.includes('？'), false, 'no cards once cleared');
+});
+
+test('CPU cards: the signature follows them, they pop once and then the board rests', () => {
+  const g = gimmickGame();
+  const r = drawable(g);
+  const before = r.signature();
+  r.setCpuReady(['p2']);
+  assert.notEqual(r.signature(), before, 'cards redraw the board');
+  const t0 = r.cardSeen.get('p2');
+  r.lastSig = r.signature(); r.wasBusy = false;
+  assert.equal(r.needsFrame(t0 + 10), true, 'popping');
+  assert.equal(r.needsFrame(t0 + GameRenderer.CARD_POP_MS + 1), true, 'one last frame');
+  assert.equal(r.needsFrame(t0 + GameRenderer.CARD_POP_MS + 2), false, 'then it rests');
+  // 同じ CPU をもう一度わたしても、ぽんとしなおさない
+  r.setCpuReady(['p2']);
+  assert.equal(r.cardSeen.get('p2'), t0);
+  assert.equal(r.needsFrame(t0 + GameRenderer.CARD_POP_MS + 50), false);
+  r.setCpuReady(null);
+  assert.equal(r.cpuReady, null);
+  assert.equal(r.signature(), before, 'cleared');
+  // 動きを減らす設定なら ぽんとしない
+  const q = drawable(gimmickGame(), { reduced: true });
+  q.setCpuReady(['p2']);
+  q.lastSig = q.signature(); q.wasBusy = false;
+  assert.equal(q.needsFrame(performance.now()), false);
+});
+
+test('showReveal clears the CPU cards (the bubbles take their place)', () => {
+  const g = gimmickGame();
+  const r = drawable(g);
+  r.setCpuReady(['p2']);
+  r.showReveal(new Map([['p2', { type: 'charge' }]]));
+  try {
+    assert.equal(r.cpuReady, null);
+    r.draw();
+    assert.equal(r.ctx.texts.includes('？'), false);
+  } finally { r.cancel('reveal'); }
+});
+
+test('a big star pickup gets a bigger burst and bigger text', () => {
+  const g = gimmickGame();
+  const small = drawable(g), big = drawable(g);
+  small.playPickups([{ id: 'p0', pos: { x: 1, y: 1 }, points: 1 }]);
+  big.playPickups([{ id: 'p0', pos: { x: 1, y: 1 }, points: 3, big: true }]);
+  try {
+    const pts = big.effects.find(e => e.type === 'points');
+    assert.equal(pts.text, '+3⭐');
+    assert.equal(pts.big, true);
+    assert.ok(!small.effects.find(e => e.type === 'points').big);
+    assert.ok(big.particles.length > small.particles.length, 'more sparkles');
+  } finally { small.cancel('pickup'); big.cancel('pickup'); }
+});
+
+test('playBoxPickups bursts the crate with +N ammo and resolves after about 700ms', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const g = gimmickGame();
+  const r = drawable(g);
+  const empty = settled(r.playBoxPickups([]));
+  await flush();
+  assert.equal(empty.done, true, 'an empty list resolves at once');
+  const s = settled(r.playBoxPickups([{ id: 'p0', pos: { x: 1, y: 2 }, gain: 2 }]));
+  const plus = r.effects.find(e => e.type === 'points');
+  assert.ok(plus && plus.ammo && plus.text === '+2', '+2 in the ammo style');
+  assert.ok(r.effects.some(e => e.type === 'boxburst'), 'the crate bursts');
+  assert.ok(r.particles.some(p => p.color === '#48dbfb'), 'blue sparks');
+  assert.equal(r.animating(), true);
+  t.mock.timers.tick(600);
+  await flush();
+  assert.equal(s.done, false);
+  t.mock.timers.tick(150);
+  await flush();
+  assert.equal(s.done, true);
+  assert.equal(r.animating(), false);
+  r.draw();
+});
+
+test('new boxes pop in like new stars', () => {
+  const g = gimmickGame();
+  const r = drawable(g);
+  r.draw();
+  r.lastSig = r.signature(); r.wasBusy = false;
+  const seen = r.boxSeen.get(`${g.boxes[0].x},${g.boxes[0].y}`);
+  assert.ok(Number.isFinite(seen));
+  assert.equal(r.needsFrame(seen + 10), true, 'popping');
+  assert.equal(r.needsFrame(seen + GameRenderer.STAR_POP_MS + 1), true, 'one last frame');
+  assert.equal(r.needsFrame(seen + GameRenderer.STAR_POP_MS + 2), false, 'then it rests');
+});
+
+test('playHappening resolves at once with nothing to show (and stops the one before)', async () => {
+  const r = drawable(gimmickGame());
+  const running = settled(r.playHappening(r.game.applyHappening('starRain')));
+  assert.ok(r.happening, 'a star rain is playing');
+  for (const d of [null, {}, { key: 'starRain', stars: [] }, { key: 'fullAmmo', gains: new Map() }, { key: 'shuffle', from: new Map(), to: new Map() }, { key: 'comeback', winners: [], points: 2 }]) {
+    const s = settled(r.playHappening(d));
+    await flush();
+    assert.equal(s.done, true, JSON.stringify(d));
+    assert.ok(!r.happening);
+  }
+  assert.equal(running.done, true);
+});
+
+test('playHappening plays every happening for 1.2 to 1.8 seconds, shorter with reduced motion, and a new one cuts off the last', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const msOf = (reduced, key) => {
+    const g = gimmickGame();
+    g.players.get('p0').score = 2;
+    const r = drawable(g, { reduced });
+    r.playHappening(g.applyHappening(key));
+    const ms = r.happening.ms;
+    r.cancel('happening');
+    return ms;
+  };
+  for (const key of ['starRain', 'fullAmmo', 'shuffle', 'comeback']) {
+    const normal = msOf(false, key), calm = msOf(true, key);
+    assert.ok(normal >= 1200 && normal <= 1800, `${key} ${normal}`);
+    assert.ok(calm < normal, `${key} reduced ${calm}`);
+  }
+  // reduced: ゆれと光はなし
+  const g = gimmickGame();
+  g.players.get('p0').score = 2;
+  const q = drawable(g, { reduced: true });
+  for (const key of ['starRain', 'fullAmmo', 'comeback']) {
+    q.playHappening(g.applyHappening(key));
+    assert.equal(q.effects.some(e => e.type === 'shake' || e.type === 'flash'), false, key);
+  }
+  q.cancel('happening');
+  // 重ねて呼ぶと前のものは打ち切られる
+  const r = drawable(gimmickGame());
+  const first = settled(r.playHappening(r.game.applyHappening('starRain')));
+  const second = settled(r.playHappening(r.game.applyHappening('fullAmmo')));
+  await flush();
+  assert.equal(first.done, true);
+  assert.equal(second.done, false);
+  assert.equal(r.happening.key, 'fullAmmo');
+  t.mock.timers.tick(2000);
+  await flush();
+  assert.equal(second.done, true);
+});
+
+test('star rain: the new stars stay hidden until they land', () => {
+  const g = gimmickGame();
+  const r = drawable(g);
+  const d = g.applyHappening('starRain');
+  assert.equal(d.stars.length, 3);
+  r.playHappening(d);
+  try {
+    const hp = r.happening, t0 = hp.t0;
+    for (const st of d.stars) assert.equal(r.starHidden(st, t0 + 1), true, 'hidden while falling');
+    const old = g.stars.find(st => !d.stars.includes(st));
+    assert.equal(r.starHidden(old, t0 + 1), false, 'the stars already on the board stay');
+    const lands = hp.falls.map(f => f.land);
+    assert.ok(lands.every(l => l > t0 && l < t0 + hp.ms), 'they land before it ends');
+    for (const st of d.stars) assert.equal(r.starHidden(st, Math.max(...lands)), false, 'shown after landing');
+    // 着いた ⭐ は 小さくなってから出なおさない（落ちてきた大きさのまま、少し はずんで止まる）
+    const real = performance.now;
+    const f = hp.falls[0], k = `${f.x},${f.y}`;
+    try { performance.now = () => f.land + 5; r.draw(); } finally { performance.now = real; }
+    const pop = GameRenderer.popIn((f.land + 5 - r.starSeen.get(k)) / GameRenderer.STAR_POP_MS);
+    assert.ok(pop >= 0.95, `landed at full size (${pop.toFixed(2)})`);
+  } finally { r.cancel('happening'); }
+  assert.equal(r.starHidden(d.stars[0], 0), false, 'never hidden once it is over');
+});
+
+test('full ammo: a charge burst on everyone, +N where ammo went up, and the dots fill with the pop', () => {
+  const g = gimmickGame();
+  g.players.get('p1').ammo = 3;
+  const r = drawable(g);
+  const d = g.applyHappening('fullAmmo');
+  r.playHappening(d);
+  try {
+    for (const id of ['p0', 'p1', 'p2']) assert.ok(r.effects.some(e => e.type === 'charge' && e.id === id), id);
+    const plus = r.effects.filter(e => e.type === 'points' && e.ammo);
+    assert.equal(plus.length, 2, 'no +0 for the full one');
+    const p0 = g.players.get('p0'), pop = plus.find(e => near(e.pos.x, p0.pos.x) && near(e.pos.y, p0.pos.y));
+    assert.equal(pop.text, '+2');
+    assert.equal(r.shownAmmo(p0, pop.t0 - 1), 1, 'still the old ammo before +2 pops');
+    assert.equal(r.shownAmmo(p0, pop.t0), 3);
+  } finally { r.cancel('happening'); }
+  assert.equal(r.shownAmmo(g.players.get('p0'), 0), 3);
+});
+
+test('shuffle: each piece starts at its old cell and flies to its new one', () => {
+  const g = gimmickGame();
+  const r = drawable(g);
+  const d = g.applyHappening('shuffle');
+  r.playHappening(d);
+  try {
+    const hp = r.happening;
+    for (const [id, from] of d.from) {
+      const p = g.players.get(id), to = d.to.get(id);
+      assert.deepEqual(p.pos, to, 'the engine already moved it');
+      const a = r.piecePos(p, hp.t0);
+      assert.ok(near(a.x, from.x) && near(a.y, from.y), `${id} at its old cell first`);
+      const f = hp.flights.get(id);
+      const mid = r.piecePos(p, (f.start + f.end) / 2);
+      assert.ok(mid.lift > 0, `${id} flies`);
+      const b = r.piecePos(p, hp.t0 + hp.ms - 1);
+      assert.ok(near(b.x, to.x) && near(b.y, to.y), `${id} at its new cell at the end`);
+    }
+    const starts = [...hp.flights.values()].map(f => f.start);
+    assert.ok(new Set(starts).size > 1, 'staggered');
+    // 飛んでいるところを描いても こわれない（高く飛んでも 影の大きさが負にならない）
+    const real = performance.now;
+    try {
+      for (const f of hp.flights.values()) { performance.now = () => (f.start + f.end) / 2; r.draw(); }
+    } finally { performance.now = real; }
+  } finally { r.cancel('happening'); }
+});
+
+test('comeback: +2⭐ pops over the winners and the ranks wait for it', () => {
+  const g = gimmickGame();
+  g.players.get('p0').score = 3; g.players.get('p1').score = 1; g.players.get('p2').score = 2;
+  const r = drawable(g);
+  const d = g.applyHappening('comeback');
+  assert.deepEqual(d.winners, ['p1']);
+  assert.equal(g.players.get('p1').score, 3);
+  r.playHappening(d);
+  try {
+    const pts = r.effects.find(e => e.type === 'points' && e.text === '+2⭐');
+    assert.ok(pts, '+2⭐');
+    assert.deepEqual(pts.pos, g.players.get('p1').pos);
+    assert.ok(pts.t0 > r.happening.t0, 'after a short build-up');
+    assert.equal(r.shownScores(pts.t0 - 1).get('p1'), 1, 'held before the pop');
+    assert.equal(r.boardRanksAt(pts.t0 - 1).get('p1'), 3);
+    assert.equal(r.shownScores(pts.t0).get('p1'), 3, 'counted with the pop');
+    assert.equal(r.boardRanksAt(pts.t0).get('p1'), 1);
+  } finally { r.cancel('happening'); }
+  assert.equal(r.shownScores(0).get('p1'), 3);
+});
+
+test('effects of a happening that start later are not drawn yet', () => {
+  const g = gimmickGame();
+  const r = drawable(g);
+  g.players.get('p0').score = 3;
+  r.playHappening(g.applyHappening('comeback'));
+  try {
+    r.ctx.texts.length = 0;
+    // 時計を t0 にとめて描く（+2⭐ はまだ先）
+    const real = performance.now;
+    const t0 = r.happening.t0;
+    performance.now = () => t0;
+    try { r.draw(); } finally { performance.now = real; }
+    assert.equal(r.ctx.texts.includes('+2⭐'), false);
+  } finally { r.cancel('happening'); }
+});

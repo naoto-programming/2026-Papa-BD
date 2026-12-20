@@ -186,3 +186,125 @@ test('rankLabels: nothing while everyone is tied', () => {
   assert.equal(Stage.rankLabels(ranked([['p0', 1], ['p1', 1], ['p2', 1]])).size, 0);
   assert.equal(Stage.rankLabels([]).size, 0);
 });
+
+// ---------- のこりの まもる（2026-12-20） ----------
+test('guardLeftText: あと N かい', () => {
+  assert.equal(Stage.guardLeftText(2), 'あと 2かい');
+  assert.equal(Stage.guardLeftText(1), 'あと 1かい');
+  assert.equal(Stage.guardLeftText(0), 'あと 0かい');
+});
+
+test('guardNote: a normal turn shows the count as the note', () => {
+  assert.deepEqual(Stage.guardNote(2), { text: 'あと 2かい', sub: '' });
+  assert.deepEqual(Stage.guardNote(1), { text: 'あと 1かい', sub: '' });
+});
+
+test('guardNote: the spurt keeps the power-up note and adds the count under it', () => {
+  assert.deepEqual(Stage.guardNote(1, 'ふせいだら ⭐+1'), { text: 'ふせいだら ⭐+1', sub: 'あと 1かい' });
+  assert.deepEqual(Stage.guardNote(2, ''), { text: 'あと 2かい', sub: '' }); // パワーアップの書き方がなければ ふつう
+});
+
+// ---------- ギミック ----------
+const { GIMMICKS, HAPPENINGS } = require('../js/engine.js');
+
+test('gimmickChips: only the gimmicks that are on, in list order', () => {
+  const chips = Stage.gimmickChips({ happening: true, bigStar: true, ammoBox: false }, GIMMICKS);
+  assert.deepEqual(chips.map((c) => c.key), ['bigStar', 'happening']);
+  assert.deepEqual(chips[0], { key: 'bigStar', emoji: '🌟', name: 'でか⭐' });
+});
+
+test('gimmickChips: nothing when every gimmick is off or missing', () => {
+  assert.deepEqual(Stage.gimmickChips({ bigStar: false, ammoBox: false, happening: false }, GIMMICKS), []);
+  assert.deepEqual(Stage.gimmickChips({}, GIMMICKS), []);
+  assert.deepEqual(Stage.gimmickChips(null, GIMMICKS), []);
+});
+
+test('gimmickLine: one log line naming the gimmicks that are on', () => {
+  const chips = Stage.gimmickChips({ bigStar: true, happening: true }, GIMMICKS);
+  assert.equal(Stage.gimmickLine(chips), '🎛️ ギミック： 🌟 でか⭐・🎲 ハプニング');
+  assert.equal(Stage.gimmickLine([]), '');
+});
+
+test('parseGimmicks: reads the saved toggles, every key present, only true counts as on', () => {
+  assert.deepEqual(Stage.parseGimmicks('{"bigStar":true,"happening":true}', GIMMICKS), { bigStar: true, ammoBox: false, happening: true });
+  assert.deepEqual(Stage.parseGimmicks('{"ammoBox":"yes","old":true}', GIMMICKS), { bigStar: false, ammoBox: false, happening: false });
+});
+
+test('parseGimmicks: nothing saved or broken data means all off', () => {
+  const off = { bigStar: false, ammoBox: false, happening: false };
+  assert.deepEqual(Stage.parseGimmicks(null, GIMMICKS), off);
+  assert.deepEqual(Stage.parseGimmicks('{oops', GIMMICKS), off);
+  assert.deepEqual(Stage.parseGimmicks('[true]', GIMMICKS), off);
+  assert.deepEqual(Stage.parseGimmicks('null', GIMMICKS), off);
+});
+
+test('gimmickRules: one line per gimmick for あそびかた, the happening line lists the roulette', () => {
+  const lines = Stage.gimmickRules(GIMMICKS, HAPPENINGS);
+  assert.equal(lines.length, GIMMICKS.length);
+  GIMMICKS.forEach((g, i) => assert.ok(lines[i].startsWith(`${g.emoji} ${g.name}：${g.desc}`), lines[i]));
+  const happening = lines[GIMMICKS.findIndex((g) => g.key === 'happening')];
+  for (const h of HAPPENINGS) assert.ok(happening.includes(`${h.emoji} ${h.name}`), `${h.name} がない: ${happening}`);
+});
+
+// ---------- ハプニングの ルーレット ----------
+test('rouletteSteps: spins through every item at least twice and lands on the result', () => {
+  for (let target = 0; target < 4; target++) {
+    const steps = Stage.rouletteSteps(4, target, 1200);
+    assert.equal(steps[0].index, 0);
+    assert.equal(steps[0].at, 0);
+    assert.equal(steps[steps.length - 1].index, target);
+    assert.equal(steps[steps.length - 1].at, 1200);
+    for (let k = 0; k < 4; k++) assert.ok(steps.filter((s) => s.index === k).length >= 2, `${k} が 2かい 出ない`);
+    steps.forEach((s, i) => { if (i > 0) assert.equal(s.index, (steps[i - 1].index + 1) % 4); }); // じゅんばんに まわる
+  }
+});
+
+test('rouletteSteps: slows down toward the end', () => {
+  const steps = Stage.rouletteSteps(4, 3, 1200);
+  const gaps = steps.slice(1).map((s, i) => s.at - steps[i].at);
+  for (let i = 1; i < gaps.length; i++) assert.ok(gaps[i] >= gaps[i - 1], `はやくなっている: ${gaps.join(',')}`);
+  assert.ok(gaps[gaps.length - 1] > gaps[0] * 2, `さいごが ゆっくりに ならない: ${gaps.join(',')}`);
+  assert.ok(steps.every((s) => Number.isInteger(s.at)));
+});
+
+test('rouletteSteps: one item or none', () => {
+  const one = Stage.rouletteSteps(1, 0, 900);
+  assert.ok(one.length >= 2 && one.every((s) => s.index === 0) && one[one.length - 1].at === 900);
+  assert.deepEqual(Stage.rouletteSteps(0, 0, 900), []);
+});
+
+test('roulette timing follows the Stage.TIMES pattern, about 2 seconds', () => {
+  const t = Stage.TIMES.roulette;
+  assert.ok(t.hold >= 1800 && t.hold <= 2500 && t.ms > t.hold, JSON.stringify(t));
+  assert.ok(Stage.ROULETTE_SPIN < t.hold - 600, 'とまってから 読む時間がない');
+  assert.ok(Stage.TIMES.rouletteStill.hold < t.hold); // 視差効果を減らす: けっかだけ
+});
+
+test('happeningLog: a headline and what happened', () => {
+  const name = (id) => ({ p0: 'パパ', p1: 'ママ', p2: 'たろう' })[id];
+  const h = (key) => HAPPENINGS.find((x) => x.key === key);
+  assert.deepEqual(Stage.happeningLog(h('starRain'), { key: 'starRain', stars: [{}, {}, {}] }, name),
+    ['🎲 ハプニング！ 🌠 ほしの あめ', '⭐が 3こ ふってきた！']);
+  assert.deepEqual(Stage.happeningLog(h('fullAmmo'), { key: 'fullAmmo', gains: new Map() }, name),
+    ['🎲 ハプニング！ 🔋 たま まんたん', 'みんなの たまが まんたんに なった！']);
+  assert.deepEqual(Stage.happeningLog(h('shuffle'), { key: 'shuffle' }, name),
+    ['🎲 ハプニング！ 🔀 せきがえ', 'みんなの ばしょが いれかわった！']);
+  assert.deepEqual(Stage.happeningLog(h('comeback'), { key: 'comeback', winners: ['p1', 'p2'], points: 2 }, name),
+    ['🎲 ハプニング！ 🙌 ぎゃくてん チャンス', 'ママ・たろう に ⭐+2！']);
+});
+
+test('happeningLog: no stars fell when the board is full', () => {
+  const lines = Stage.happeningLog(HAPPENINGS[0], { key: 'starRain', stars: [] }, () => '');
+  assert.equal(lines[1], '⭐は ふってこなかった…');
+});
+
+// ---------- ひろったもの ----------
+test('pickupLog: a big star says でか⭐, a normal star stays as before', () => {
+  assert.equal(Stage.pickupLog('パパ', { points: 3, big: true }), '🌟 パパ が でか⭐を ひろった！ +3');
+  assert.equal(Stage.pickupLog('ママ', { points: 2, big: false }), '⭐ ママ が ほしを ひろった！ +2');
+});
+
+test('boxLog: the ammo box line with the ammo gained', () => {
+  assert.equal(Stage.boxLog('たろう', { gain: 2 }), '📦 たろう が たまボックスを ひろった！ たま +2');
+  assert.equal(Stage.boxLog('たろう', { gain: 1 }), '📦 たろう が たまボックスを ひろった！ たま +1');
+});

@@ -1,6 +1,7 @@
 // ==================== レンダラー ====================
 // 描画ループは start() で1本だけ動かす。演出の進み具合はすべて performance.now() からの経過時間で決める。
-// playMove / showReveal / playResolution / playPickups / playShowdown は、同じ種類を重ねて呼ぶと前のものを打ち切る（前の Promise はその場で resolve）。
+// playMove / showReveal / playResolution / playPickups / playBoxPickups / playShowdown / playHappening は、
+// 同じ種類を重ねて呼ぶと前のものを打ち切る（前の Promise はその場で resolve）。
 // 何も動いていないフレームは描かない（タブレットの電池のため）。駒の顔も、何か動いているときだけまばたきする。
 // 当たった瞬間は弾の時間を少し止める（ヒットストップ）。止めている分も playResolution の長さに入る。
 class GameRenderer {
@@ -19,9 +20,15 @@ class GameRenderer {
     this.reveal = null;
     this.resolution = null;
     this.pickup = null;
+    this.boxPickup = null;
     this.showdown = null;
-    // 盤の ⭐ が最初に見えた時刻（新しい ⭐ をぽんと出すため）
+    this.happening = null;
+    // 盤の ⭐ と たまボックスが最初に見えた時刻（新しいものを ぽんと出すため）
     this.starSeen = new Map();
+    this.boxSeen = new Map();
+    // 行動を決めた CPU（人間が選んでいるあいだ、駒の上に ふせたカード）と、カードが出た時刻
+    this.cpuReady = null;
+    this.cardSeen = new Map();
     // 駒ごとの盤の順位と、それが変わった時刻（{ rank, t0 }。しるしを ぽんと出すため）
     this.rankSeen = new Map();
     this.lastSig = null;
@@ -57,21 +64,38 @@ class GameRenderer {
   // 演出が終わった直後の1フレームは、消えかけのエフェクトを消すために描く。
   needsFrame(now) {
     const busy = this.animating() || this.effects.length > 0 || this.particles.length > 0
-      || this.focusId !== null || [...this.starSeen.values()].some(t0 => now - t0 < GameRenderer.STAR_POP_MS)
-      || this.rankPopping(now);
+      || this.focusId !== null || GameRenderer.popping(this.starSeen, now, GameRenderer.STAR_POP_MS)
+      || GameRenderer.popping(this.boxSeen, now, GameRenderer.STAR_POP_MS)
+      || this.rankPopping(now) || (!!this.cpuReady && GameRenderer.popping(this.cardSeen, now, GameRenderer.CARD_POP_MS));
     const need = busy || this.wasBusy || this.signature() !== this.lastSig;
     this.wasBusy = busy;
     return need;
   }
 
-  // 時間で進む演出（move / reveal / resolution / pickup / showdown）のどれかが動いているか
-  animating() { return !!(this.move || this.reveal || this.resolution || this.pickup || this.showdown); }
+  // 時間で進む演出（move / reveal / resolution / pickup / boxPickup / showdown / happening）のどれかが動いているか
+  animating() { return !!(this.move || this.reveal || this.resolution || this.pickup || this.boxPickup || this.showdown || this.happening); }
+
+  // seen（Map: もの → 出た時刻）のどれかが、まだ ms のあいだ ぽんと出ている途中か
+  static popping(seen, now, ms) {
+    if (!seen) return false;
+    for (const t0 of seen.values()) if (now - t0 < ms) return true;
+    return false;
+  }
 
   signature() {
     const parts = [this.cellSize, this.viewSize, this.dpr, this.game.mapSize, this.heat()];
-    for (const p of this.game.players.values()) parts.push(`${p.id}:${p.pos.x},${p.pos.y}:${p.ammo}:${p.name}:${p.score}`);
-    for (const st of this.game.stars || []) parts.push(`*${st.x},${st.y}`);
+    for (const p of this.game.players.values()) parts.push(`${p.id}:${p.pos.x},${p.pos.y}:${p.ammo}:${p.name}:${p.score}:${this.guardsOf(p.id)}`);
+    for (const st of this.game.stars || []) parts.push(`*${st.x},${st.y}${st.big ? '!' : ''}`);
+    for (const b of this.game.boxes || []) parts.push(`#${b.x},${b.y}`);
+    if (this.cpuReady) parts.push('?' + [...this.cpuReady].join(','));
     return parts.join('|');
+  }
+
+  // まもるを続けて使える最大ターン数（エンジンの MAX_GUARD_STREAK）と、その人が あと何ターン まもれるか
+  static maxGuards() { return typeof MAX_GUARD_STREAK !== 'undefined' ? MAX_GUARD_STREAK : 2; }
+  guardsOf(id) {
+    const g = this.game;
+    return g && typeof g.guardsLeft === 'function' ? g.guardsLeft(id) : GameRenderer.maxGuards();
   }
 
   static pointsText(n) { return '+' + n + '⭐'; }
@@ -149,13 +173,22 @@ class GameRenderer {
     return out;
   }
 
-  // 盤に出す点数。公開と解決の演出中は、まだ「+N⭐」が出ていない ⭐ を引いておく（結果を先に見せない）
+  // 盤に出す点数。公開と解決の演出中（と ぎゃくてん チャンス）は、まだ「+N⭐」が出ていない ⭐ を引いておく（結果を先に見せない）
   shownScores(now) {
     const out = new Map();
     for (const p of this.game.players.values()) out.set(p.id, p.score || 0);
-    const s = this.resolution || this.reveal;
-    for (const h of (s && s.holds) || []) if (now < h.at && out.has(h.id)) out.set(h.id, out.get(h.id) - h.points);
+    const s = this.resolution || this.reveal, hp = this.happening;
+    const holds = [...((s && s.holds) || []), ...((hp && hp.holds) || [])];
+    for (const h of holds) if (now < h.at && out.has(h.id)) out.set(h.id, out.get(h.id) - h.points);
     return out;
+  }
+
+  // 駒の上に出す たまの数。たま まんたん は「+N」が出るまで 前の数のまま
+  shownAmmo(player, now) {
+    let a = player.ammo || 0;
+    const hp = this.happening, h = hp && hp.ammoHolds && hp.ammoHolds.get(player.id);
+    if (h && now < h.at) a -= h.gain;
+    return Math.max(0, a);
   }
 
   boardRanksAt(now) { return GameRenderer.boardRanks([...this.shownScores(now)]); }
@@ -338,7 +371,7 @@ class GameRenderer {
     return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
   }
 
-  // slot（'move' | 'reveal' | 'resolution' | 'pickup' | 'showdown'）に state を置き、ms 後に外して resolve する
+  // slot（'move' | 'reveal' | 'resolution' | 'pickup' | 'boxPickup' | 'showdown' | 'happening'）に state を置き、ms 後に外して resolve する
   runTimed(slot, state, ms) {
     this.cancel(slot);
     return new Promise(resolve => {
@@ -376,8 +409,10 @@ class GameRenderer {
   // 各駒の上に、選んだ行動を吹き出しで出す。ラストスパートのターンなら吹き出しに 🔥。
   // opts.spurt（true / false）を渡さないときは、actions を返した resolveTurn の結果（game.turnResults）の spurt で決める
   // （公開は resolveTurn のあとなので、game.isLastSpurt() は次のターンを見てしまう）。
-  // その結果で入る ⭐ は、解決の演出で「+N⭐」が出るまで盤の順位に入れない
+  // その結果で入る ⭐ は、解決の演出で「+N⭐」が出るまで盤の順位に入れない。
+  // CPU の ふせたカードは、吹き出しと入れかわりに消す
   showReveal(actions, ms = 1200, opts = {}) {
+    this.setCpuReady(null);
     const res = (opts && opts.result) || this.resultFor(actions);
     const spurt = opts && typeof opts.spurt === 'boolean' ? opts.spurt : !!(res && res.spurt);
     const holds = res ? GameRenderer.pendingStars(res.hits).map(s => ({ id: s.id, points: s.points, at: Infinity })) : [];
@@ -385,27 +420,159 @@ class GameRenderer {
     return this.runTimed('reveal', state, ms);
   }
 
-  // ⭐ を拾ったところに「+N⭐」ときらきらを出す。pickups: [{ id, pos, points }]
+  // ⭐ を拾ったところに「+N⭐」ときらきらを出す。pickups: [{ id, pos, points, big }]。
+  // でか⭐（big）は 文字も はじけ方も大きく、虹色の粒と 金の星の輪
   playPickups(pickups, ms = 700) {
     const list = pickups || [];
     const t0 = performance.now();
     for (const k of list) {
-      this.effects.push({ type: 'points', pos: { x: k.pos.x, y: k.pos.y }, text: GameRenderer.pointsText(k.points), t0, dur: GameRenderer.FX.points });
-      this.effects.push({ type: 'ring', pos: { x: k.pos.x, y: k.pos.y }, rgb: [254, 202, 87], t0, dur: GameRenderer.FX.ring });
-      this.addParticles(k.pos, '#feca57', 22, t0, { spread: 1.1, streak: true });
-      this.addParticles(k.pos, '#fff3c4', 8, t0, { spread: 0.6 });
+      const pos = { x: k.pos.x, y: k.pos.y }, big = !!k.big;
+      this.effects.push({ type: 'points', pos, text: GameRenderer.pointsText(k.points), big, t0, dur: GameRenderer.FX.points * (big ? 1.15 : 1) });
+      this.effects.push({ type: 'ring', pos, rgb: [254, 202, 87], t0, dur: GameRenderer.FX.ring });
+      this.addParticles(k.pos, '#feca57', big ? 34 : 22, t0, { spread: big ? 1.6 : 1.1, streak: true });
+      this.addParticles(k.pos, '#fff3c4', big ? 12 : 8, t0, { spread: big ? 0.9 : 0.6 });
+      if (big) {
+        this.effects.push({ type: 'starring', pos, t0, dur: GameRenderer.FX.ring * 1.2 });
+        this.effects.push({ type: 'ring', pos, rgb: [255, 255, 255], t0: t0 + 120, dur: GameRenderer.FX.ring });
+        GameRenderer.RAINBOW.forEach((c, i) => this.addParticles(k.pos, c, 4, t0 + 40, { spread: 1.3 + 0.05 * i, size: 2.5 }));
+        this.flash(t0, [254, 202, 87], 0.12);
+      }
       this.effects.push({ type: 'happy', id: k.id, t0, dur: GameRenderer.HAPPY_MS });
     }
     return this.runTimed('pickup', { t0 }, list.length ? ms : 0);
   }
 
-  // ---- 2026-12-20 追加。いまは 何もしない（すぐ resolve）。盤の演出を作るときに 中身を書く ----
-  // たまボックスを拾ったところの演出。boxPickups: game.collectStars() の boxPickups（[{ id, pos, gain }]）
-  playBoxPickups(boxPickups) { return Promise.resolve(); }
-  // ハプニングの演出。detail: game.applyHappening() の返り値（key ごとに stars / gains / from・to / winners）
-  playHappening(detail) { return Promise.resolve(); }
-  // 人間が選んでいるあいだ、もう行動を決めた CPU の駒の上に ふせたカードを出す。ids: CPU の id（null で消す）
-  setCpuReady(ids) { this.cpuReady = ids ? new Set(ids) : null; }
+  // たまボックスを拾ったところで、箱がはじけて「+N」（たまの色）と 水色の粒。拾った駒には ためるの輪。
+  // boxPickups: game.collectStars() の boxPickups（[{ id, pos, gain }]）。空なら すぐ resolve
+  playBoxPickups(boxPickups, ms = GameRenderer.BOX_PICKUP_MS) {
+    const list = (boxPickups || []).filter(k => k && k.pos);
+    if (list.length === 0) { this.cancel('boxPickup'); return Promise.resolve(); }
+    const t0 = performance.now();
+    for (const k of list) {
+      const pos = { x: k.pos.x, y: k.pos.y };
+      this.effects.push({ type: 'boxburst', pos, t0, dur: GameRenderer.FX.boxBurst, jit: Array.from({ length: 4 }, () => Math.random()) });
+      this.effects.push({ type: 'ring', pos, rgb: [72, 219, 251], t0, dur: GameRenderer.FX.ring });
+      this.addParticles(pos, '#48dbfb', 18, t0, { spread: 1.1, streak: true });
+      this.addParticles(pos, '#ffffff', 6, t0, { spread: 0.6 });
+      if (k.gain > 0) this.effects.push({ type: 'points', pos, text: '+' + k.gain, ammo: true, t0: t0 + 80, dur: GameRenderer.FX.ammo });
+      if (this.game.players.has(k.id)) {
+        this.effects.push({ type: 'charge', id: k.id, t0, dur: GameRenderer.FX.charge });
+        this.effects.push({ type: 'happy', id: k.id, t0, dur: GameRenderer.HAPPY_MS });
+      }
+    }
+    return this.runTimed('boxPickup', { t0 }, ms);
+  }
+
+  // ハプニングの演出。detail: game.applyHappening() の返り値（エンジンはもう ⭐・たま・場所・点数を変えている）。
+  // ほしの あめ: 新しい ⭐ が空から落ちてくる（着くまで盤には出さない） / たま まんたん: みんなに ためるの輪と「+N」
+  // せきがえ: 駒が 前のマスから 新しいマスへ 少しずつずらして ぴょーんと飛ぶ / ぎゃくてん チャンス: 少しためてから「+2⭐」。
+  // だいたい 1.2〜1.8秒（動きを減らす設定なら短く、ゆれと光なし）。見せるものがなければ すぐ resolve
+  playHappening(detail) {
+    const build = detail && GameRenderer.HAPPENING_BUILDERS[detail.key];
+    const t0 = performance.now();
+    const state = build ? this[build](detail, t0) : null;
+    if (!state) { this.cancel('happening'); return Promise.resolve(); }
+    Object.assign(state, { key: detail.key, t0 });
+    return this.runTimed('happening', state, state.ms);
+  }
+
+  // ほしの あめ: ⭐ を 1つずつ ずらして 右上の空から落とす。着いたところで きらっ（でか⭐ は 大きく）
+  happeningStarRain(d, t0) {
+    const stars = (d.stars || []).filter(st => st && Number.isFinite(st.x) && Number.isFinite(st.y));
+    if (stars.length === 0) return null;
+    const T = this.reduced ? GameRenderer.RAIN_REDUCED : GameRenderer.RAIN, cs = this.cellSize;
+    const falls = stars.map((st, i) => {
+      const start = t0 + T.start + i * T.stagger;
+      return { x: st.x, y: st.y, big: !!st.big, start, land: start + T.fall, dx: 0.7 + 0.3 * (i % 2) };
+    });
+    for (const f of falls) {
+      const pos = { x: f.x, y: f.y };
+      this.effects.push({ type: 'ring', pos, rgb: [254, 202, 87], t0: f.land, dur: GameRenderer.FX.ring });
+      this.addParticles(pos, '#feca57', f.big ? 20 : 12, f.land, { spread: f.big ? 1.2 : 0.8, streak: true, dur: 600 });
+      this.addParticles(pos, '#fff3c4', 6, f.land, { spread: 0.5, dur: 600 });
+      this.shake(f.land, cs * (f.big ? 0.05 : 0.025), 220);
+    }
+    const last = falls[falls.length - 1].land;
+    return { falls, ms: Math.min(1800, Math.max(T.min, last - t0 + T.tail)) };
+  }
+
+  // たま まんたん: みんなに 少しずつずらして 水色の ためるの輪。たまが増えた人には「+N」（増えるまで ● は前の数）
+  happeningFullAmmo(d, t0) {
+    const gains = d.gains instanceof Map ? d.gains : new Map(Object.entries(d.gains || {}));
+    const ids = [...gains.keys()].filter(id => this.game.players.has(id));
+    if (ids.length === 0) return null;
+    const T = this.reduced ? GameRenderer.FULL_AMMO_REDUCED : GameRenderer.FULL_AMMO;
+    const ammoHolds = new Map();
+    ids.forEach((id, i) => {
+      const p = this.game.players.get(id), pos = { x: p.pos.x, y: p.pos.y }, gain = gains.get(id) || 0;
+      const tb = t0 + T.start + i * T.stagger;
+      this.effects.push({ type: 'charge', id, t0: tb, dur: GameRenderer.FX.charge });
+      this.effects.push({ type: 'ring', pos, rgb: [72, 219, 251], size: 0.55, t0: tb, dur: GameRenderer.FX.ring });
+      this.addParticles(pos, '#48dbfb', 12, tb, { spread: 0.8, inward: true, dur: 600 });
+      if (gain > 0) {
+        this.effects.push({ type: 'points', pos, text: '+' + gain, ammo: true, t0: tb + T.pop, dur: GameRenderer.FX.ammo });
+        this.addParticles(pos, '#48dbfb', 10, tb + T.pop, { spread: 0.9, streak: true, dur: 500 });
+        ammoHolds.set(id, { gain, at: tb + T.pop });
+      }
+    });
+    this.flash(t0 + T.start, [72, 219, 251], 0.14);
+    const last = t0 + T.start + (ids.length - 1) * T.stagger;
+    return { ammoHolds, ms: Math.min(1800, Math.max(T.min, last - t0 + T.tail)) };
+  }
+
+  // せきがえ: 駒を 1人ずつ ずらして、前のマス（from）から 新しいマス（to）へ 山なりに飛ばす。
+  // 飛びたつところで ぽふっ、着くところで 自分の色の粒。飛ぶ前は 前のマスにいるように描く（piecePos）
+  happeningShuffle(d, t0) {
+    const from = d.from instanceof Map ? d.from : new Map(), to = d.to instanceof Map ? d.to : new Map();
+    const ids = [...from.keys()].filter(id => to.has(id) && this.game.players.has(id));
+    if (ids.length === 0) return null;
+    const T = this.reduced ? GameRenderer.SHUFFLE_REDUCED : GameRenderer.SHUFFLE;
+    const flights = new Map();
+    ids.forEach((id, i) => {
+      const a = from.get(id), b = to.get(id);
+      const start = t0 + T.start + i * T.stagger, end = start + T.fly;
+      const dist = Math.hypot(b.x - a.x, b.y - a.y);
+      // 上のはしの行では、いちばん高いところでも 体が キャンバスから出ない高さまで
+      const room = (a.y + b.y) / 2 + 0.5 + this.padding / Math.max(1, this.cellSize) - 0.32;
+      const height = Math.max(0.15, Math.min(T.maxHeight, T.height + 0.12 * dist, room));
+      flights.set(id, { from: { x: a.x, y: a.y }, to: { x: b.x, y: b.y }, start, end, height });
+      this.addParticles(a, 'rgba(230,232,255,0.9)', 10, start, { spread: 0.5, size: 3, dur: 420 });
+      this.addParticles(b, this.colorOf(id), 10, end, { spread: 0.65, streak: true, dur: 450 });
+      this.addParticles(b, 'rgba(200,200,220,0.7)', 6, end, { spread: 0.45, size: 2.5, dur: 420, dust: true });
+      this.effects.push({ type: 'ring', pos: { x: b.x, y: b.y }, rgb: GameRenderer.hexRgb(this.colorOf(id)), size: 0.5, t0: end, dur: GameRenderer.FX.ring * 0.8 });
+    });
+    const last = t0 + T.start + (ids.length - 1) * T.stagger + T.fly;
+    return { flights, ms: Math.min(1800, Math.max(T.min, last - t0 + T.tail)) };
+  }
+
+  // ぎゃくてん チャンス: もらう人に 金の粒が集まってから「+2⭐」と 金の はじけ。⭐ は そのときまで盤の順位に入れない
+  happeningComeback(d, t0) {
+    const winners = (d.winners || []).filter(id => this.game.players.has(id));
+    if (winners.length === 0) return null;
+    const T = this.reduced ? GameRenderer.COMEBACK_REDUCED : GameRenderer.COMEBACK;
+    const points = d.points || 2, pop = t0 + T.pop;
+    for (const id of winners) {
+      const p = this.game.players.get(id), pos = { x: p.pos.x, y: p.pos.y };
+      if (!this.reduced) this.addParticles(pos, '#feca57', 14, t0, { spread: 1.1, inward: true, dur: T.pop });
+      this.effects.push({ type: 'points', pos, text: GameRenderer.pointsText(points), big: true, t0: pop, dur: GameRenderer.FX.points });
+      this.effects.push({ type: 'ring', pos, rgb: [254, 202, 87], t0: pop, dur: GameRenderer.FX.ring });
+      this.effects.push({ type: 'starring', pos, t0: pop, dur: GameRenderer.FX.ring * 1.2 });
+      this.addParticles(pos, '#feca57', 24, pop, { spread: 1.3, streak: true });
+      this.addParticles(pos, '#fff3c4', 8, pop, { spread: 0.7 });
+      this.effects.push({ type: 'happy', id, t0: pop, dur: GameRenderer.HAPPY_MS });
+    }
+    this.flash(pop, [254, 202, 87], 0.14);
+    return { holds: winners.map(id => ({ id, points, at: pop })), ms: T.ms };
+  }
+
+  // 人間が選んでいるあいだ、もう行動を決めた CPU の駒の上に ふせたカード（「？」）を出す。ids: CPU の id（null で消す）。
+  // カードは CARD_POP_MS かけて 1回だけ ぽんと出て、あとは止まったまま（同じ CPU をもう一度わたしても ぽんとしない）
+  setCpuReady(ids) {
+    const list = ids ? [...ids] : [];
+    const now = performance.now(), prev = this.cardSeen || new Map();
+    this.cardSeen = new Map(list.map(id => [id, prev.has(id) ? prev.get(id) : (this.reduced ? -Infinity : now)]));
+    this.cpuReady = list.length ? new Set(list) : null;
+  }
 
   // 向かい合った2人のあいだに、両はしからばちばちの稲妻をのばして にらみ合わせる。
   // pairs: game.getShowdownPairs()（[['p0','p1'], ...]）。opts.final（さいごのターン）なら金と赤で強めに。
@@ -590,6 +757,21 @@ class GameRenderer {
       x = a.x + (b.x - a.x) * e; y = a.y + (b.y - a.y) * e;
       if (a.x !== b.x || a.y !== b.y) hop(t, GameRenderer.HOP, 1);
     }
+    // せきがえ: 飛ぶ前は前のマス、飛んでいるあいだは山なり、着いたら ぷるんとつぶれる（エンジンはもう新しいマスに動かしている）
+    const fl = this.flightOf(player.id);
+    if (fl) {
+      if (now < fl.start) { x = fl.from.x; y = fl.from.y; }
+      else if (now < fl.end) {
+        const u = (now - fl.start) / (fl.end - fl.start), e = u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
+        x = fl.from.x + (fl.to.x - fl.from.x) * e; y = fl.from.y + (fl.to.y - fl.from.y) * e;
+        lift += fl.height * GameRenderer.hopLift(u);
+        const q = GameRenderer.squash(u * GameRenderer.HOP_AIR, 0.9);
+        sx *= q.sx; sy *= q.sy;
+      } else if (now - fl.end < GameRenderer.LAND_MS) {
+        const q = GameRenderer.squash(GameRenderer.HOP_AIR + (now - fl.end) / GameRenderer.LAND_MS * (1 - GameRenderer.HOP_AIR), 0.9);
+        sx *= q.sx; sy *= q.sy;
+      }
+    }
     const rv = this.reveal;
     if (rv && rv.actions.has(player.id)) {
       const t = (now - rv.t0) / GameRenderer.REVEAL_HOP_MS;
@@ -615,6 +797,12 @@ class GameRenderer {
     return { x, y, lift, sq: { sx, sy } };
   }
 
+  // せきがえで その駒が飛ぶ予定（{ from, to, start, end, height }）。せきがえ中でなければ null
+  flightOf(id) {
+    const hp = this.happening;
+    return (hp && hp.flights && hp.flights.get(id)) || null;
+  }
+
   // 駒の表情。mood: normal | hop | aim | brace | sparkle | happy | dizzy、look: 目を向ける向き（x, y は -1, 0, 1）
   // 強い順に、×× → にっこり → ガードで ＞＜ → にらみ合い → 選んだ行動 → 跳んでいる → ふつう
   faceOf(player, now) {
@@ -633,6 +821,8 @@ class GameRenderer {
       if (a.type === 'reflect') return { mood: 'aim', look: this.lookAt(player, this.nearestFoe(id)) };
       if (a.type === 'charge') return { mood: 'sparkle', look: still };
     }
+    const fl = this.flightOf(id);
+    if (fl && now >= fl.start && now < fl.end) return { mood: 'hop', look: { x: Math.sign(fl.to.x - fl.from.x), y: Math.sign(fl.to.y - fl.from.y) } };
     const m = this.move;
     if (m && m.moves.has(id) && now < m.t0 + m.ms) {
       const mv = m.moves.get(id), dir = typeof mv === 'string' ? mv : mv && mv.dir;
@@ -835,6 +1025,8 @@ class GameRenderer {
     for (let i = 0; i < ms; i++) { ctx.fillText(i.toString(), pad + i * cs + cs / 2, pad - 5); ctx.fillText(i.toString(), pad - 5, pad + i * cs + cs / 2); }
 
     this.drawFinalMood(ctx, now);
+    this.drawBoxes(ctx, now);
+    this.drawBoxBursts(ctx, now);
     this.drawStars(ctx, now);
     this.drawMoveArrows(ctx, now);
     this.drawDim(ctx, now);
@@ -850,6 +1042,9 @@ class GameRenderer {
     this.trackRanks(now);
     const names = [];
     for (const player of this.game.players.values()) names.push(this.drawPlayer(ctx, player, now));
+    for (const n of names) this.drawMarks(ctx, n.marks, now);
+    // CPU のカードは駒の上、名前の下（上の行の駒の名前を隠さないように）
+    this.drawCpuCards(ctx, now);
     for (const n of names) this.drawName(ctx, n);
     this.drawImpactFlash(ctx, now);
     this.drawMuzzle(ctx, now);
@@ -857,6 +1052,7 @@ class GameRenderer {
     this.drawDamageEffects(ctx, now);
     this.drawRings(ctx, now);
     this.drawParticles(ctx, now);
+    this.drawStarRain(ctx, now);
     this.drawHitEffects(ctx, now);
     this.drawPointEffects(ctx, now);
     this.drawRevealBubbles(ctx, now);
@@ -989,19 +1185,20 @@ class GameRenderer {
     }
   }
 
-  // 盤の ⭐。新しく出た ⭐ は STAR_POP_MS かけて大きくなる
+  // 盤の ⭐。新しく出た ⭐ は STAR_POP_MS かけて大きくなる。でか⭐（big）は大きく金と虹色で「3」つき。
+  // ほしの あめで 落ちてくる途中の ⭐ は、着くまで描かない（着いたところで ぽんと出る）
   drawStars(ctx, now) {
     const stars = this.game.stars || [];
     const keys = new Set(stars.map(st => `${st.x},${st.y}`));
     for (const k of [...this.starSeen.keys()]) if (!keys.has(k)) this.starSeen.delete(k);
     const cs = this.cellSize;
     for (const st of stars) {
+      if (this.starHidden(st, now)) continue;
       const k = `${st.x},${st.y}`;
-      if (!this.starSeen.has(k)) this.starSeen.set(k, now);
-      const t = Math.min(1, (now - this.starSeen.get(k)) / GameRenderer.STAR_POP_MS);
-      const c1 = 1.70158, c3 = c1 + 1;
-      const pop = Math.max(0.01, 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2));
+      if (!this.starSeen.has(k)) this.starSeen.set(k, this.landedPopStart(st, now));
+      const pop = GameRenderer.popIn((now - this.starSeen.get(k)) / GameRenderer.STAR_POP_MS);
       const c = this.toCenter(st);
+      if (st.big) { this.drawBigStar(ctx, c.x, c.y, cs * GameRenderer.BIG_STAR_SIZE * pop); continue; }
       const outer = cs * 0.26 * pop, inner = outer * 0.45;
       ctx.save();
       ctx.beginPath();
@@ -1017,6 +1214,232 @@ class GameRenderer {
       ctx.strokeStyle = '#fff3c4'; ctx.lineWidth = Math.max(1, cs * 0.025); ctx.stroke();
       ctx.restore();
     }
+  }
+
+  // 出てくるときの大きさ（t: 0→1。少し行き過ぎて戻る）
+  static popIn(t) { return Math.max(0.01, GameRenderer.easeOutBack(Math.min(1, Math.max(0, t)))); }
+
+  // ⭐ が ぽんと出はじめる時刻。ほしの あめで落ちてきた ⭐ は、落ちてきた大きさのまま 少し はずんで止まるよう、
+  // 着いた時刻より前から ぽんとしていたことにする（小さくなってから出なおさない）
+  landedPopStart(st, now) {
+    const hp = this.happening, f = hp && hp.falls && hp.falls.find(x => x.x === st.x && x.y === st.y);
+    return f && now >= f.land ? f.land - GameRenderer.STAR_POP_MS * GameRenderer.LANDED_POP : now;
+  }
+
+  // ほしの あめで、まだ空から落ちてくる途中の ⭐ か
+  starHidden(st, now) {
+    const hp = this.happening;
+    if (!hp || !hp.falls || !st) return false;
+    return hp.falls.some(f => f.x === st.x && f.y === st.y && now < f.land);
+  }
+
+  // でか⭐（中心 x, y、とがりまでの半径 outer）: うしろの光、金のグラデーション、虹色のふち、まんなかに「3」、右上に きらっ（止まったまま）
+  drawBigStar(ctx, x, y, outer) {
+    if (!(outer > 0)) return;
+    ctx.save();
+    const halo = ctx.createRadialGradient(x, y, outer * 0.3, x, y, outer * 1.35);
+    halo.addColorStop(0, 'rgba(255,243,196,0.6)'); halo.addColorStop(1, 'rgba(254,202,87,0)');
+    ctx.fillStyle = halo; ctx.beginPath(); ctx.arc(x, y, outer * 1.35, 0, Math.PI * 2); ctx.fill();
+    GameRenderer.starPath(ctx, x, y, outer, outer * 0.55, 5);
+    const body = ctx.createRadialGradient(x - outer * 0.2, y - outer * 0.3, outer * 0.05, x, y, outer);
+    body.addColorStop(0, '#fffbe0'); body.addColorStop(0.45, '#feca57'); body.addColorStop(1, '#ff9f1a');
+    ctx.shadowColor = 'rgba(254,202,87,0.95)'; ctx.shadowBlur = outer * 0.6;
+    ctx.fillStyle = body; ctx.fill();
+    ctx.shadowBlur = 0;
+    const rim = ctx.createLinearGradient(x - outer, y - outer, x + outer, y + outer);
+    GameRenderer.RAINBOW.forEach((c, i, a) => rim.addColorStop(i / (a.length - 1), c));
+    ctx.lineJoin = 'round'; ctx.lineWidth = Math.max(2, outer * 0.13); ctx.strokeStyle = rim; ctx.stroke();
+    const text = String(typeof BIG_STAR_POINTS !== 'undefined' ? BIG_STAR_POINTS : 3);
+    const fs = Math.max(1, Math.round(outer * 0.78)), ty = y + outer * 0.1;
+    ctx.font = `900 ${fs}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.lineWidth = Math.max(2, fs * 0.22); ctx.strokeStyle = '#8a4b00'; ctx.strokeText(text, x, ty);
+    ctx.fillStyle = '#fff'; ctx.fillText(text, x, ty);
+    ctx.fillStyle = '#fff';
+    GameRenderer.starPath(ctx, x + outer * 0.8, y - outer * 0.72, outer * 0.24, outer * 0.07, 4, 0);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // 盤の たまボックス（駒の下）。新しい箱は ⭐ と同じように ぽんと出る
+  drawBoxes(ctx, now) {
+    const boxes = this.game.boxes || [];
+    if (!this.boxSeen) this.boxSeen = new Map();
+    const keys = new Set(boxes.map(b => `${b.x},${b.y}`));
+    for (const k of [...this.boxSeen.keys()]) if (!keys.has(k)) this.boxSeen.delete(k);
+    for (const b of boxes) {
+      const k = `${b.x},${b.y}`;
+      if (!this.boxSeen.has(k)) this.boxSeen.set(k, now);
+      const pop = GameRenderer.popIn((now - this.boxSeen.get(k)) / GameRenderer.STAR_POP_MS);
+      const c = this.toCenter(b);
+      this.drawCrate(ctx, c.x, c.y, this.cellSize * GameRenderer.BOX_SIZE * pop, 1);
+    }
+  }
+
+  // 木の箱（中心 x, y、1辺 s）。前に たまの水色の ● を BOX_AMMO こ。駒が上に立っても、四すみと ふちが見える大きさ
+  drawCrate(ctx, x, y, s, alpha = 1) {
+    if (!(s > 0.5) || !(alpha > 0)) return;
+    const h = s / 2, rr = s * 0.14;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = 'rgba(0,0,0,0.4)';
+    GameRenderer.roundRectPath(ctx, x - h + s * 0.04, y - h + s * 0.07, s, s, rr); ctx.fill();
+    const wood = ctx.createLinearGradient(0, y - h, 0, y + h);
+    wood.addColorStop(0, '#e8ad62'); wood.addColorStop(1, '#a8692c');
+    GameRenderer.roundRectPath(ctx, x - h, y - h, s, s, rr);
+    ctx.fillStyle = wood; ctx.fill();
+    ctx.lineWidth = Math.max(1.2, s * 0.05); ctx.strokeStyle = '#3b2210'; ctx.stroke();
+    // 板のさかい目（内側のわく）
+    const ins = s * 0.15;
+    GameRenderer.roundRectPath(ctx, x - h + ins, y - h + ins, s - ins * 2, s - ins * 2, rr * 0.5);
+    ctx.lineWidth = Math.max(1, s * 0.035); ctx.strokeStyle = 'rgba(59,34,16,0.55)'; ctx.stroke();
+    const n = Math.max(1, Math.min(3, typeof BOX_AMMO !== 'undefined' ? BOX_AMMO : 2));
+    const br = s * (n > 1 ? 0.13 : 0.18), step = br * 2.4;
+    for (let i = 0; i < n; i++) {
+      const bx = x + (i - (n - 1) / 2) * step;
+      ctx.beginPath(); ctx.arc(bx, y, br, 0, Math.PI * 2);
+      ctx.fillStyle = '#48dbfb'; ctx.fill();
+      ctx.lineWidth = Math.max(1, br * 0.3); ctx.strokeStyle = '#0b2f3a'; ctx.stroke();
+      ctx.fillStyle = 'rgba(255,255,255,0.75)';
+      ctx.beginPath(); ctx.arc(bx - br * 0.32, y - br * 0.35, br * 0.32, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // 拾われた箱: ふくらんで消え、板が 4まい はじけ飛んで 落ちる（駒の下に描く）
+  drawBoxBursts(ctx, now) {
+    const cs = this.cellSize, s = cs * GameRenderer.BOX_SIZE;
+    for (const e of this.effects) {
+      if (e.type !== 'boxburst' || now < e.t0) continue;
+      const u = this.prog(e, now), c = this.toCenter(e.pos);
+      if (u < 0.3) this.drawCrate(ctx, c.x, c.y, s * (1 + 0.5 * u), 1 - u / 0.3);
+      const out = 1 - (1 - u) * (1 - u);
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, 1 - u);
+      ctx.fillStyle = '#c98a44'; ctx.strokeStyle = '#3b2210'; ctx.lineWidth = Math.max(1, cs * 0.02);
+      for (let i = 0; i < 4; i++) {
+        const j = e.jit ? e.jit[i] : 0.5;
+        const a = -Math.PI * 3 / 4 + i * Math.PI / 2 + (j - 0.5) * 0.6, d = cs * (0.2 + 0.6 * out);
+        ctx.save();
+        ctx.translate(c.x + Math.cos(a) * d, c.y + Math.sin(a) * d + cs * 0.35 * u * u);
+        ctx.rotate(a + u * (4 + 3 * j) * (i % 2 ? 1 : -1));
+        ctx.fillRect(-s * 0.22, -s * 0.06, s * 0.44, s * 0.12);
+        ctx.strokeRect(-s * 0.22, -s * 0.06, s * 0.44, s * 0.12);
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+  }
+
+  // ほしの あめ: 右上の空から ⭐ が しっぽを引いて落ちてくる（だんだん速く）。でか⭐ は大きいまま
+  drawStarRain(ctx, now) {
+    const hp = this.happening;
+    if (!hp || !hp.falls) return;
+    const cs = this.cellSize;
+    for (const f of hp.falls) {
+      if (now < f.start || now >= f.land) continue;
+      const u = (now - f.start) / (f.land - f.start);
+      const to = this.toCenter(f), sx = to.x + f.dx * cs * 1.5, sy = -cs * 0.8;
+      const at = (v) => { const e = v * v; return { x: sx + (to.x - sx) * e, y: sy + (to.y - sy) * e }; };
+      const p = at(u), q = at(Math.max(0, u - 0.25));
+      const outer = cs * (f.big ? GameRenderer.BIG_STAR_SIZE : 0.26);
+      ctx.save();
+      const tail = ctx.createLinearGradient(q.x, q.y, p.x, p.y);
+      tail.addColorStop(0, 'rgba(254,202,87,0)'); tail.addColorStop(1, 'rgba(255,243,196,0.9)');
+      ctx.strokeStyle = tail; ctx.lineCap = 'round'; ctx.lineWidth = Math.max(2, outer * 0.7);
+      ctx.beginPath(); ctx.moveTo(q.x, q.y); ctx.lineTo(p.x, p.y); ctx.stroke();
+      if (f.big) this.drawBigStar(ctx, p.x, p.y, outer);
+      else {
+        GameRenderer.starPath(ctx, p.x, p.y, outer, outer * 0.45, 5, -Math.PI / 2 + u * Math.PI * 2);
+        ctx.shadowColor = 'rgba(254,202,87,0.9)'; ctx.shadowBlur = cs * 0.25;
+        ctx.fillStyle = '#feca57'; ctx.fill();
+        ctx.shadowBlur = 0;
+        ctx.strokeStyle = '#fff3c4'; ctx.lineWidth = Math.max(1, cs * 0.025); ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+
+  // 行動を決めた CPU の駒の上に、ふせたカード（うらに「？」）。ぽんと出たあとは止まったまま
+  drawCpuCards(ctx, now) {
+    if (!this.cpuReady) return;
+    for (const id of this.cpuReady) {
+      const player = this.game.players.get(id);
+      if (!player) continue;
+      const t0 = this.cardSeen && this.cardSeen.has(id) ? this.cardSeen.get(id) : -Infinity;
+      const u = (now - t0) / GameRenderer.CARD_POP_MS;
+      if (u < 0) continue;
+      const pop = u < 1 ? Math.max(0.01, GameRenderer.easeOutBack(u)) : 1;
+      this.drawCard(ctx, this.cardRect(player, now), pop, this.colorOf(id), this.seatOf(id) % 2 ? 0.08 : -0.08);
+    }
+  }
+
+  // カードの場所と大きさ（{ x, y, w, h }）。ふつうは たまと盾のしるしの すぐ上（吹き出しが出るところ）。
+  // 上のはしの行で上に入らないときは、少し小さくして入れる。それでも入らなければ（大きいマス）、
+  // しるしを隠さないよう 駒が手に持っているように 体の右はし（キャンバスの右はしなら左はし）に重ねる
+  cardRect(player, now) {
+    const cs = this.cellSize, size = this.viewSize, pp = this.piecePos(player, now);
+    const c = this.toCenter(pp), cy = c.y - (pp.lift || 0) * cs, R = cs * 0.3;
+    const L = this.guardLayout();
+    const marksTop = cy - R - L.lift - L.r - Math.max(L.r, L.h / 2);
+    const full = Math.max(15, cs * 0.32), bottom = marksTop - Math.max(1.5, cs * 0.02);
+    const h = Math.min(full, bottom - 1);
+    if (h >= full * 0.75) {
+      const w = h * 0.74;
+      return { x: Math.min(Math.max(c.x - w / 2, 1), size - w - 1), y: bottom - h, w, h };
+    }
+    const w = full * 0.74;
+    let x = c.x + R * 0.7;
+    if (x + w > size - 1) x = c.x - R * 0.7 - w;
+    return { x, y: Math.max(1, cy - R * 0.15 - full / 2), w, h: full };
+  }
+
+  // ふせたカード（紫のうら、ふちは その人の色、まんなかに「？」）。pop で大きさ、tilt で少しかたむける
+  drawCard(ctx, rc, pop, color, tilt) {
+    const { x, y, w, h } = rc, mx = x + w / 2, my = y + h / 2, r = Math.max(2, w * 0.16);
+    ctx.save();
+    ctx.translate(mx, my); ctx.rotate(tilt); ctx.scale(pop, pop); ctx.translate(-mx, -my);
+    GameRenderer.roundRectPath(ctx, x, y, w, h, r);
+    ctx.shadowColor = 'rgba(0,0,0,0.55)'; ctx.shadowBlur = 6; ctx.shadowOffsetY = 2;
+    const back = ctx.createLinearGradient(x, y, x + w, y + h);
+    back.addColorStop(0, '#7d5fff'); back.addColorStop(1, '#3c2a9e');
+    ctx.fillStyle = back; ctx.fill();
+    ctx.shadowColor = 'transparent'; ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
+    ctx.lineWidth = Math.max(1.5, w * 0.08); ctx.strokeStyle = color; ctx.stroke();
+    const ins = Math.max(2, w * 0.15);
+    GameRenderer.roundRectPath(ctx, x + ins, y + ins, w - ins * 2, h - ins * 2, Math.max(1, r * 0.6));
+    ctx.lineWidth = Math.max(1, w * 0.04); ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.stroke();
+    const fs = Math.max(8, Math.round(h * 0.52));
+    ctx.font = `900 ${fs}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#fff'; ctx.fillText('？', mx, my + fs * 0.04);
+    ctx.restore();
+  }
+
+  // 角の丸い長方形
+  static roundRectPath(ctx, x, y, w, h, r) {
+    const q = Math.max(0, Math.min(r, w / 2, h / 2));
+    ctx.beginPath();
+    ctx.moveTo(x + q, y);
+    ctx.arcTo(x + w, y, x + w, y + h, q); ctx.arcTo(x + w, y + h, x, y + h, q);
+    ctx.arcTo(x, y + h, x, y, q); ctx.arcTo(x, y, x + w, y, q);
+    ctx.closePath();
+  }
+
+  // 盾のしるし（中心 x, y、はば w、高さ h）: 上は少しふくらみ、下は とがる
+  static shieldPath(ctx, x, y, w, h) {
+    const L = x - w / 2, R = x + w / 2, T = y - h / 2, B = y + h / 2;
+    ctx.beginPath();
+    ctx.moveTo(L, T + h * 0.12);
+    ctx.quadraticCurveTo(x, T - h * 0.08, R, T + h * 0.12);
+    ctx.lineTo(R, T + h * 0.48);
+    ctx.quadraticCurveTo(R, T + h * 0.86, x, B);
+    ctx.quadraticCurveTo(L, T + h * 0.86, L, T + h * 0.48);
+    ctx.closePath();
+  }
+
+  // '#rrggbb' → [r, g, b]
+  static hexRgb(hex) {
+    const n = parseInt(String(hex).slice(1), 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
   }
 
   // 「+N⭐」が上に浮かんで消える。big（ラストスパートの命中）は大きく炎の色の光、ammo（ラストスパートのためる「+2」）は
@@ -1069,8 +1492,8 @@ class GameRenderer {
     const cx = ground.x, cy = ground.y - lift;
     const radius = cs * 0.3, color = this.colorOf(player.id);
     const isFocus = this.focusId !== null && player.id === this.focusId;
-    // 影は地面に残し、跳ねている間は小さく薄くする
-    const shrink = 1 - 0.35 * (lift / (cs * GameRenderer.HOP || 1));
+    // 影は地面に残し、跳ねている間は小さく薄くする（せきがえで高く飛んでも 小さくなりすぎない）
+    const shrink = Math.max(0.35, 1 - 0.35 * (lift / (cs * GameRenderer.HOP || 1)));
     ctx.fillStyle = `rgba(0,0,0,${0.5 * shrink})`;
     ctx.beginPath(); ctx.ellipse(ground.x + 2, ground.y + 4, radius * shrink, radius * shrink * (lift > 0 ? 0.6 : 1), 0, 0, Math.PI * 2); ctx.fill();
     if (isFocus) {
@@ -1095,11 +1518,18 @@ class GameRenderer {
     if (detail) this.drawFace(ctx, player, cx, cy, radius, detail, now);
     ctx.restore();
     const top = foot - radius * 2 * sq.sy;
-    this.drawAmmo(ctx, player, cx, top);
     this.drawRank(ctx, player, cx, cy, radius, now);
-    if (detail) this.drawDizzyStars(ctx, player, cx, top, radius, detail, now);
-    // 名前は全員の駒を描いたあとに描く（となりの駒の たま や順位のしるしに隠れないように）
-    return { label: this.labelFor(ctx, player.name), x: cx, y: cy + radius + 11 };
+    // たま・盾のしるし・★ くるくる（drawMarks）と名前は、全員の駒と順位を描いたあとに描く
+    // （となりの駒の順位のしるしや たま に隠れないように。小さいマスでは右どなりの順位のしるしが たまの上に来るため）
+    return { label: this.labelFor(ctx, player.name), x: cx, y: cy + radius + 11, marks: { player, cx, top, radius, detail } };
+  }
+
+  // 駒の上の たま と 盾のしるし、当てられた駒の ★ くるくる（m: drawPlayer の返り値の marks）
+  drawMarks(ctx, m, now) {
+    if (!m) return;
+    this.drawAmmo(ctx, m.player, m.cx, m.top, now);
+    this.drawGuards(ctx, m.player, m.cx, m.top);
+    if (m.detail) this.drawDizzyStars(ctx, m.player, m.cx, m.top, m.radius, m.detail, now);
   }
 
   // 駒の下の名前。黒いふちどりで、炎や ⭐ の上でも読めるように
@@ -1305,10 +1735,10 @@ class GameRenderer {
     ctx.restore();
   }
 
-  // 駒の上に たま（●＝ある、○＝ない）
-  drawAmmo(ctx, player, cx, top) {
+  // 駒の上に たま（●＝ある、○＝ない）。now を渡すと、たま まんたん の「+N」が出るまでは前の数
+  drawAmmo(ctx, player, cx, top, now) {
     const max = typeof MAX_AMMO !== 'undefined' ? MAX_AMMO : 3;
-    const ammo = Math.max(0, Math.min(max, player.ammo || 0));
+    const ammo = Math.max(0, Math.min(max, now === undefined ? (player.ammo || 0) : this.shownAmmo(player, now)));
     const r = Math.max(2.5, this.cellSize * 0.055), gap = r * 2.8;
     const y = top - r - Math.max(2, this.cellSize * 0.03);
     for (let i = 0; i < max; i++) {
@@ -1322,6 +1752,41 @@ class GameRenderer {
         ctx.strokeStyle = 'rgba(255,255,255,0.45)'; ctx.lineWidth = 1; ctx.stroke();
       }
     }
+  }
+
+  // たまの ● の右に、まもるの のこり（盾のしるし MAX_GUARD_STREAK こ。緑＝まだ使える、うすい わく＝もう使った）。
+  // たまと同じ高さで、マスのはばに収まる大きさ（いちばん小さいマスだけ少しはみ出す。順位のしるしは左なので重ならない）
+  drawGuards(ctx, player, cx, top) {
+    const L = this.guardLayout();
+    if (!(L.n > 0)) return;
+    const left = Math.max(0, Math.min(L.n, this.guardsOf(player.id)));
+    const y = top - L.r - L.lift;
+    for (let i = 0; i < L.n; i++) {
+      const x = cx + L.x0 + i * (L.w + L.gap);
+      GameRenderer.shieldPath(ctx, x, y, L.w, L.h);
+      if (i < left) {
+        ctx.fillStyle = '#2ed573'; ctx.fill();
+        ctx.strokeStyle = 'rgba(0,0,0,0.6)'; ctx.lineWidth = 1; ctx.stroke();
+        if (L.h >= 12) {
+          // 大きいときは つやを入れる
+          ctx.fillStyle = 'rgba(255,255,255,0.45)';
+          ctx.beginPath(); ctx.ellipse(x - L.w * 0.18, y - L.h * 0.12, L.w * 0.12, L.h * 0.22, 0, 0, Math.PI * 2); ctx.fill();
+        }
+      } else {
+        ctx.fillStyle = 'rgba(0,0,0,0.45)'; ctx.fill();
+        ctx.strokeStyle = 'rgba(255,255,255,0.45)'; ctx.lineWidth = 1; ctx.stroke();
+      }
+    }
+  }
+
+  // 盾のしるしの大きさと場所。r・lift は たまの ● の半径と、駒の上からの すきま（drawAmmo と同じ）。
+  // x0 は駒の中心から 1つめの盾の中心まで、right は いちばん右のはしまで
+  guardLayout() {
+    const cs = this.cellSize, max = typeof MAX_AMMO !== 'undefined' ? MAX_AMMO : 3, n = GameRenderer.maxGuards();
+    const r = Math.max(2.5, cs * 0.055), lift = Math.max(2, cs * 0.03);
+    const h = Math.max(6.5, r * 2.4), w = h * 0.8, gap = Math.max(1.2, r * 0.45);
+    const x0 = (max - 1) / 2 * r * 2.8 + r + Math.max(2, r * 0.9) + w / 2;
+    return { n, r, lift, w, h, gap, x0, right: x0 + (n - 1) * (w + gap) + w / 2 };
   }
 
   // 駒の下の名前。マスの幅に収まるよう文字を小さくし、計算結果はマスの大きさごとに覚えておく
@@ -1527,17 +1992,25 @@ class GameRenderer {
     }
   }
 
-  // 広がる輪（ring）と、ドカン！の火の玉（boom）
+  // 広がる輪（ring）と、ドカン！の火の玉（boom）、でか⭐ や ぎゃくてん の 金の星の輪（starring）
   drawRings(ctx, now) {
     const cs = this.cellSize;
     for (const e of this.effects) {
-      if ((e.type !== 'ring' && e.type !== 'boom') || now < e.t0) continue;
+      if ((e.type !== 'ring' && e.type !== 'boom' && e.type !== 'starring') || now < e.t0) continue;
       const t = this.prog(e, now), c = this.toCenter(e.pos);
-      if (e.type === 'ring') {
-        const [r, g, b] = e.rgb, ease = 1 - Math.pow(1 - t, 3);
+      if (e.type === 'starring') {
+        const rad = cs * (0.35 + 0.95 * (1 - Math.pow(1 - t, 3)));
+        ctx.save();
+        ctx.globalAlpha = 1 - t;
+        GameRenderer.starPath(ctx, c.x, c.y, rad, rad * 0.55, 5, -Math.PI / 2 + t * 0.8);
+        ctx.lineJoin = 'round'; ctx.strokeStyle = '#feca57'; ctx.lineWidth = Math.max(2, cs * 0.09 * (1 - t)); ctx.stroke();
+        ctx.restore();
+      } else if (e.type === 'ring') {
+        // size（ないときは 1）で 広がる大きさを変える
+        const [r, g, b] = e.rgb, ease = 1 - Math.pow(1 - t, 3), k = e.size || 1;
         ctx.strokeStyle = `rgba(${r},${g},${b},${(1 - t) * 0.9})`;
         ctx.lineWidth = Math.max(1, cs * 0.12 * (1 - t));
-        ctx.beginPath(); ctx.arc(c.x, c.y, cs * (0.25 + 1.1 * ease), 0, Math.PI * 2); ctx.stroke();
+        ctx.beginPath(); ctx.arc(c.x, c.y, cs * (0.25 + 1.1 * ease * k), 0, Math.PI * 2); ctx.stroke();
       } else {
         const rad = cs * (0.2 + 0.6 * Math.min(1, t * 3));
         const a = t < 0.3 ? 1 : 1 - (t - 0.3) / 0.7;
@@ -2044,7 +2517,7 @@ GameRenderer.HOP = 0.28;                // ぴょんと跳ねる高さ（マス�
 GameRenderer.FLASH_GAP_MS = 350;        // 盤を光らせる間隔の最小値（1秒に3回より多く光らせない）
 GameRenderer.FX = {
   particle: 800, guard: 750, reflect: 750, charge: 800, damage: 700, hit: 1100, points: 1300,
-  shake: 380, flash: 170, ring: 600, boom: 650, muzzle: 380, ammo: 950,
+  shake: 380, flash: 170, ring: 600, boom: 650, muzzle: 380, ammo: 950, boxBurst: 600,
 };
 // 盤の熱さ（heatLevel）: ラストスパートの前のさいごのターンは HEAT_PRE、ラストスパートは HEAT_SPURT から 1（さいごのターン）
 GameRenderer.HEAT_PRE = 0.7;
@@ -2067,7 +2540,25 @@ GameRenderer.RANK_LOOK = {
   3: { fill: '#e0954f', edge: '#1d1d2b', ink: '#2b1608' },
   other: { fill: 'rgba(24,26,38,0.92)', edge: 'rgba(255,255,255,0.8)', ink: '#f1f2f6' },
 };
-GameRenderer.STAR_POP_MS = 300;        // 新しい ⭐ が出てくる時間
+GameRenderer.STAR_POP_MS = 300;        // 新しい ⭐ と たまボックスが出てくる時間
+GameRenderer.BIG_STAR_SIZE = 0.4;      // でか⭐ の大きさ（とがりまでの半径、マス。ふつうの ⭐ は 0.26）
+GameRenderer.BOX_SIZE = 0.76;          // たまボックスの1辺（マス。駒は直径 0.6 なので、上に立っても ふちと四すみが見える）
+GameRenderer.BOX_PICKUP_MS = 700;      // たまボックスを拾った演出を待つ時間
+GameRenderer.CARD_POP_MS = 250;        // CPU の ふせたカードが ぽんと出る時間
+GameRenderer.LAND_MS = 160;            // せきがえで着いたあと ぷるんとする時間
+GameRenderer.LANDED_POP = 0.55;        // ほしの あめの ⭐ は、着いたとき ぽんと出る途中のこの割合から（少し大きく はずんで止まる）
+GameRenderer.RAINBOW = ['#ff4757', '#ffa502', '#feca57', '#2ed573', '#48dbfb', '#a55eea'];
+// ハプニングの時間（ms）。start: 最初の動きまで、stagger: 1つずつ ずらす間、そのあと tail で resolve。min より短くしない。
+// _REDUCED は動きを減らす設定のとき（短く、ゆれと光なし）
+GameRenderer.RAIN = { start: 100, stagger: 200, fall: 520, tail: 480, min: 1200 };
+GameRenderer.RAIN_REDUCED = { start: 0, stagger: 90, fall: 300, tail: 350, min: 600 };
+GameRenderer.FULL_AMMO = { start: 120, stagger: 100, pop: 150, tail: 1000, min: 1300 };
+GameRenderer.FULL_AMMO_REDUCED = { start: 0, stagger: 40, pop: 100, tail: 600, min: 700 };
+GameRenderer.SHUFFLE = { start: 150, stagger: 110, fly: 620, tail: 350, min: 1250, height: 0.6, maxHeight: 1.5 };
+GameRenderer.SHUFFLE_REDUCED = { start: 0, stagger: 50, fly: 360, tail: 200, min: 600, height: 0.3, maxHeight: 0.6 };
+GameRenderer.COMEBACK = { pop: 500, ms: 1500 };
+GameRenderer.COMEBACK_REDUCED = { pop: 150, ms: 850 };
+GameRenderer.HAPPENING_BUILDERS = { starRain: 'happeningStarRain', fullAmmo: 'happeningFullAmmo', shuffle: 'happeningShuffle', comeback: 'happeningComeback' };
 GameRenderer.HITSTOP_MS = { hit: 110, clash: 90, reflect: 60, blocked: 60 }; // 当たった瞬間に弾を止める時間
 GameRenderer.FINAL_SLOW = 1.6;          // さいごのターンは弾も ねらいも この倍ゆっくり（スローモーション）
 GameRenderer.FINAL_STOP = 1.6;          // さいごのターンのヒットストップは この倍長い
