@@ -267,9 +267,10 @@ const humans = (n) => Array.from({ length: n }, (_, i) => ({ name: `P${i}`, isCP
 const positions = (g) => new Map([...g.players].map(([id, p]) => [id, { ...p.pos }]));
 
 const anyoneInLine = (g) => [...g.players.keys()].some(id => g.getAlignedOpponents(id).length > 0);
-// 2人で8ターンを games 回。向かい合ったターンの数と、向かい合いが続いた最長回数を数える
+// 2人で8ターンを games 回。向かい合ったターンの数と、さいごのターンより前で向かい合いが続いた最長回数、
+// さいごのターンに向かい合った試合の数を数える（さいごのターンは必ず向かい合うので、続いた回数には入れない）
 const playGames = (games, n = 2, size = 5) => {
-  let turns = 0, showdown = 0, longest = 0;
+  let turns = 0, showdown = 0, longest = 0, finals = 0;
   for (let s = 0; s < games; s++) {
     const g = new GameManager();
     g.setupGame(humans(n), size, { seed: `sd${n}_${s}`, maxTurns: 8 });
@@ -277,11 +278,13 @@ const playGames = (games, n = 2, size = 5) => {
     for (let t = 0; t < 8; t++) {
       g.applyMoves(g.computeAutoMoves());
       turns++;
-      if (anyoneInLine(g)) { showdown++; longest = Math.max(longest, ++run); } else run = 0;
+      const inLine = anyoneInLine(g);
+      if (inLine) showdown++;
+      if (t === 7) { if (inLine) finals++; } else if (inLine) longest = Math.max(longest, ++run); else run = 0;
       g.currentTurn++;
     }
   }
-  return { turns, showdown, longest };
+  return { turns, showdown, longest, finals };
 };
 const showdownRateAfterStreak = (streak, seeds = 600) => {
   let showdown = 0;
@@ -317,11 +320,73 @@ test('applyMoves counts consecutive showdown turns in showdownStreak', () => {
   assert.equal(g.showdownStreak, 0);
 });
 
-test('two-player games: never 5 showdown turns in a row, about 60 percent overall', () => {
-  const { turns, showdown, longest } = playGames(200);
+test('two-player games: never 5 showdown turns in a row before the final turn, which always is one', () => {
+  const { turns, showdown, longest, finals } = playGames(200);
   const rate = showdown / turns;
   assert.ok(longest <= 4, `longest run ${longest}`);
-  assert.ok(rate >= 0.5 && rate <= 0.75, `${showdown}/${turns}`);
+  assert.equal(finals, 200);
+  assert.ok(rate >= 0.5 && rate <= 0.8, `${showdown}/${turns}`);
+});
+
+// ==================== さいごのターンは必ず向かい合う ====================
+// さいごのターンの移動を決めて動かし、人間の誰かが一直線に並んだか
+const finalTurnShowdown = (g) => { g.currentTurn = g.maxTurns - 1; g.applyMoves(g.computeAutoMoves()); return g.humansInLine(); };
+const onBoardAndApart = (g) => {
+  const ps = [...g.players.values()];
+  return ps.every(p => p.pos.x >= 0 && p.pos.x < g.mapSize && p.pos.y >= 0 && p.pos.y < g.mapSize)
+    && new Set(ps.map(p => key(p.pos))).size === ps.length;
+};
+
+test('isFinalTurn is true only on the last turn', () => {
+  const g = new GameManager();
+  g.setupGame(humans(2), 5, { seed: 'fin', maxTurns: 8 });
+  const finals = [];
+  for (let t = 0; t < 8; t++) { g.currentTurn = t; if (g.isFinalTurn()) finals.push(t); }
+  assert.deepEqual(finals, [7]);
+});
+
+test('the final turn always has a showdown, even after 4 showdowns in a row', () => {
+  for (const n of [2, 3, 4, 6]) for (const size of [5, 7, 9]) for (let s = 0; s < 60; s++) {
+    const g = new GameManager();
+    g.setupGame(humans(n), size, { seed: `fin${n}_${size}_${s}`, maxTurns: 8 });
+    g.showdownStreak = 4;
+    assert.ok(finalTurnShowdown(g), `players ${n}, size ${size}, seed ${s}`);
+    assert.ok(onBoardAndApart(g), `players ${n}, size ${size}, seed ${s}`);
+  }
+});
+
+test('the final showdown counts humans: 1 human and 5 CPUs on 9x9', () => {
+  const defs = [{ name: 'H', isCPU: false }, ...Array.from({ length: 5 }, (_, i) => ({ name: `C${i}`, isCPU: true }))];
+  for (let s = 0; s < 60; s++) {
+    const g = new GameManager();
+    g.setupGame(defs, 9, { seed: `fincpu${s}`, maxTurns: 6 });
+    g.showdownStreak = 4;
+    assert.ok(finalTurnShowdown(g), `seed ${s}`);
+    assert.ok(g.getAlignedOpponents('p0').length > 0, `seed ${s}: the human is not in line`);
+  }
+});
+
+test('the final turn faces off even from opposite corners of a 9x9 board, the same way every time', () => {
+  const run = () => {
+    const g = makeGame([{ pos: { x: 0, y: 0 } }, { pos: { x: 8, y: 8 } }], 9);
+    g.maxTurns = 8;
+    g.showdownStreak = 4;
+    assert.ok(finalTurnShowdown(g));
+    assert.ok(onBoardAndApart(g));
+    return positions(g);
+  };
+  assert.deepEqual(run(), run());
+});
+
+test('getShowdownPairs lists each facing pair once, in seat order, nearest only', () => {
+  const g = makeGame([
+    { pos: { x: 0, y: 0 } }, { pos: { x: 3, y: 0 } }, { pos: { x: 3, y: 4 } }, { pos: { x: 6, y: 6 } }, { pos: { x: 5, y: 0 } },
+  ], 7);
+  // p0→p1（よこ）、p1→p4（よこ、p0 と p4 の間には p1 がいる）、p1→p2（たて）
+  assert.deepEqual(g.getShowdownPairs(), [['p0', 'p1'], ['p1', 'p2'], ['p1', 'p4']]);
+  g.players.get('p1').pos = { x: 2, y: 2 };
+  g.players.get('p4').pos = { x: 5, y: 3 };
+  assert.deepEqual(g.getShowdownPairs(), []);
 });
 
 test('computeAutoMoves is deterministic for a seed', () => {

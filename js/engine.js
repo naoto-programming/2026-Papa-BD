@@ -11,6 +11,7 @@ const LAST_SPURT_TURNS = 2;
 const MAX_GUARD_STREAK = 2;
 // 次のターンが向かい合い（人間の誰かが一直線に並ぶ）になる確率。添字は「向かい合いが何ターン続いたか」
 // 0=はじめ・何も起きなかった直後は必ず、1回目の後 50%、2回目の後 25%、3回目の後 10%、4回続いたら 0%（範囲外も 0%）
+// ただし、さいごのターンは続いた回数に関係なく必ず向かい合う（GameManager.forceShowdown）
 const SHOWDOWN_CHANCE = [1, 0.5, 0.25, 0.1, 0];
 // 向かい合う／向かい合わない移動になるまで、移動を選び直す回数の上限
 const SHOWDOWN_TRIES = 12;
@@ -338,6 +339,8 @@ class GameManager {
   }
   // ラストスパート（最後の LAST_SPURT_TURNS ターン）は ⭐ が2倍
   isLastSpurt() { return this.currentTurn >= this.maxTurns - LAST_SPURT_TURNS; }
+  // さいごのターン（必ず向かい合う）
+  isFinalTurn() { return this.currentTurn === this.maxTurns - 1; }
   pointMultiplier() { return this.isLastSpurt() ? 2 : 1; }
   // 行動を解決する（移動はしない）。
   // 行動がない・使えない・うつのに方向がない場合はためるにする
@@ -399,9 +402,11 @@ class GameManager {
   // 狙いどおりの移動になるまで乱数を変えて最大 SHOWDOWN_TRIES 回選び直し、だめなら1回目の移動にする
   // （1回目は今までと同じ乱数）。4人以上だとほぼどんな移動でも誰かが並ぶので、「向かい合わない」を
   // 狙ったときは1回目に落ちることが多い。それは仕様として許す。
+  // さいごのターンは必ず向かい合う。選び直しても並ばなければ forceShowdown で並ぶ移動を作る。
   computeAutoMoves() {
     const base = (this.seed || '') + '_' + this.currentTurn + '_allmoves';
-    const chance = SHOWDOWN_CHANCE[this.showdownStreak] ?? 0;
+    const final = this.isFinalTurn();
+    const chance = final ? 1 : (SHOWDOWN_CHANCE[this.showdownStreak] ?? 0);
     const want = new SeededRandom(`${base}_want`).next() < chance;
     let first = null;
     for (let k = 0; k < SHOWDOWN_TRIES; k++) {
@@ -409,7 +414,49 @@ class GameManager {
       if (!first) first = moves;
       if (this.hasShowdownAfter(moves) === want) return moves;
     }
-    return first;
+    return final ? this.forceShowdown(first) : first;
+  }
+  // 必ず向かい合いになる移動を作る（乱数は使わないので、同じ盤なら同じ結果）。
+  // 1) plan の1人だけ、ふつうの移動（1〜2マス）か「動かない」に変えてみる（席順・上下左右の順）
+  // 2) だめなら、だれも動かない。それで並ばなければ、並べる人（人間、いなければ誰か）の1人が
+  //    たて・よこにまっすぐダッシュして、誰かと同じ列・行に入る（いちばん近い組み合わせ）。
+  //    行き先のマスに誰かいたら、その人とはもう並んでいるはずなので、ダッシュは必ず成功する。
+  forceShowdown(plan) {
+    const ids = [...this.players.keys()].sort();
+    const options = [null];
+    for (const dir of DIRECTIONS) for (const dist of [1, 2]) options.push({ dir, dist });
+    for (const id of ids) {
+      for (const m of options) {
+        const moves = new Map(plan);
+        if (m) moves.set(id, m); else moves.delete(id);
+        if (this.hasShowdownAfter(moves)) return moves;
+      }
+    }
+    const stay = new Map();
+    if (this.hasShowdownAfter(stay)) return stay;
+    const all = ids.map(id => this.players.get(id));
+    const humans = all.filter(p => !p.isCPU);
+    let best = null;
+    for (const p of (humans.length ? humans : all)) {
+      for (const o of all) {
+        if (o.id === p.id) continue;
+        const dx = o.pos.x - p.pos.x, dy = o.pos.y - p.pos.y;
+        const dashes = [{ dir: dx > 0 ? 'right' : 'left', dist: Math.abs(dx) }, { dir: dy > 0 ? 'down' : 'up', dist: Math.abs(dy) }];
+        for (const d of dashes) if (d.dist > 0 && (!best || d.dist < best.dist)) best = { id: p.id, dir: d.dir, dist: d.dist };
+      }
+    }
+    return best ? new Map([[best.id, { dir: best.dir, dist: best.dist }]]) : stay;
+  }
+  // 向かい合っている2人の組（弾が届く、いちばん近い相手どうし）。同じ組は1回だけ、席順に並べる
+  getShowdownPairs() {
+    const pairs = new Map();
+    for (const id of [...this.players.keys()].sort()) {
+      for (const o of this.getAlignedOpponents(id)) {
+        const pair = [id, o.id].sort();
+        pairs.set(pair.join('|'), pair);
+      }
+    }
+    return [...pairs.values()].sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
   }
   // 人間（いなければ誰か）の誰かが、別のプレイヤーと一直線に並んでいるか
   humansInLine(players = this.players) {
