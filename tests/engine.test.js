@@ -315,6 +315,8 @@ test('mapSizeFor picks the board size from the number of players', () => {
 const humans = (n) => Array.from({ length: n }, (_, i) => ({ name: `P${i}`, isCPU: false }));
 const positions = (g) => new Map([...g.players].map(([id, p]) => [id, { ...p.pos }]));
 
+// ひとりひとりの「向かい合いが何ターン続いたか」を そろえて入れる
+const setStreak = (g, k) => { for (const p of g.players.values()) p.faceStreak = k; };
 const anyoneInLine = (g) => [...g.players.keys()].some(id => g.getAlignedOpponents(id).length > 0);
 // 2人で8ターンを games 回。向かい合ったターンの数と、さいごのターンより前で向かい合いが続いた最長回数、
 // さいごのターンに向かい合った試合の数を数える（さいごのターンは必ず向かい合うので、続いた回数には入れない）
@@ -340,7 +342,7 @@ const showdownRateAfterStreak = (streak, seeds = 600) => {
   for (let s = 0; s < seeds; s++) {
     const g = new GameManager();
     g.setupGame(humans(2), 5, { seed: `st${streak}_${s}`, maxTurns: 8 });
-    g.showdownStreak = streak;
+    setStreak(g, streak);
     g.applyMoves(g.computeAutoMoves());
     if (anyoneInLine(g)) showdown++;
   }
@@ -430,16 +432,18 @@ test('each player faces someone on most turns, whatever the number of players', 
   }
 });
 
-test('applyMoves counts consecutive showdown turns in showdownStreak', () => {
-  const g = makeGame([{ pos: { x: 0, y: 0 } }, { pos: { x: 3, y: 0 } }], 5);
-  assert.equal(g.showdownStreak, 0);
+test('applyMoves keeps each player\'s own showdown streak and counts the pairs that faced', () => {
+  const g = makeGame([{ pos: { x: 0, y: 0 } }, { pos: { x: 3, y: 0 } }, { pos: { x: 5, y: 5 }, isCPU: true }], 7);
+  const streaks = () => [...g.players.values()].map(p => p.faceStreak);
+  assert.deepEqual(streaks(), [0, 0, 0]);
   g.applyMoves(new Map());
-  assert.equal(g.showdownStreak, 1);
+  assert.deepEqual(streaks(), [1, 1, 0]);
   g.applyMoves(new Map());
-  assert.equal(g.showdownStreak, 2);
-  g.players.get('p1').pos = { x: 3, y: 2 };
+  assert.deepEqual(streaks(), [2, 2, 0]);
+  g.players.get('p1').pos = { x: 3, y: 5 };
   g.applyMoves(new Map());
-  assert.equal(g.showdownStreak, 0);
+  assert.deepEqual(streaks(), [0, 3, 1]);
+  assert.deepEqual([g.pairCount('p0', 'p1'), g.pairCount('p1', 'p2'), g.pairCount('p2', 'p1'), g.pairCount('p0', 'p2')], [2, 1, 1, 0]);
 });
 
 test('two-player games: never 5 showdown turns in a row before the final turn, which always is one', () => {
@@ -472,7 +476,7 @@ test('the final turn always has a showdown, even after 4 showdowns in a row', ()
   for (const n of [2, 3, 4, 6]) for (const size of [5, 7, 9]) for (let s = 0; s < 60; s++) {
     const g = new GameManager();
     g.setupGame(humans(n), size, { seed: `fin${n}_${size}_${s}`, maxTurns: 8 });
-    g.showdownStreak = 4;
+    setStreak(g, 4);
     assert.ok(finalTurnShowdown(g), `players ${n}, size ${size}, seed ${s}`);
     assert.ok(onBoardAndApart(g), `players ${n}, size ${size}, seed ${s}`);
   }
@@ -483,7 +487,7 @@ test('the final showdown counts humans: 1 human and 5 CPUs on 9x9', () => {
   for (let s = 0; s < 60; s++) {
     const g = new GameManager();
     g.setupGame(defs, 9, { seed: `fincpu${s}`, maxTurns: 6 });
-    g.showdownStreak = 4;
+    setStreak(g, 4);
     assert.ok(finalTurnShowdown(g), `seed ${s}`);
     assert.ok(g.getAlignedOpponents('p0').length > 0, `seed ${s}: the human is not in line`);
   }
@@ -493,7 +497,7 @@ test('the final turn faces off even from opposite corners of a 9x9 board, the sa
   const run = () => {
     const g = makeGame([{ pos: { x: 0, y: 0 } }, { pos: { x: 8, y: 8 } }], 9);
     g.maxTurns = 8;
-    g.showdownStreak = 4;
+    setStreak(g, 4);
     assert.ok(finalTurnShowdown(g));
     assert.ok(onBoardAndApart(g));
     return positions(g);
@@ -509,7 +513,7 @@ test('the final turn lines up every player with someone, CPUs too', () => {
     const defs = Array.from({ length: n }, (_, i) => ({ name: `P${i}`, isCPU: i % 2 === 1 }));
     const g = new GameManager();
     g.setupGame(defs, size, { seed: `all${n}_${size}_${s}`, maxTurns: 8 });
-    g.showdownStreak = 4;
+    setStreak(g, 4);
     g.currentTurn = 7;
     g.applyMoves(g.computeAutoMoves());
     assert.ok(everyoneInLine(g), `players ${n}, size ${size}, seed ${s}`);
@@ -690,4 +694,271 @@ test('bullet trails remember who fired them, even after a reflection', () => {
   const r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' }, p1: { type: 'reflect' } }));
   assert.ok(r.bulletTrails.length > 0);
   for (const tr of r.bulletTrails) assert.equal(tr.firedBy, 'p0', JSON.stringify(tr));
+});
+
+// ==================== 2026-12-20 ひとりひとりの確率・いろいろな相手・CPU・ガード・ギミック ====================
+// 8ターンを games 回。ひとりひとりの「その前に何ターン続けて向かい合ったか」ごとに、向かい合った割合を数える
+// （さいごのターンは全員が並ぶので入れない）。5ターン以上 続いた回数と、戦った相手の数も数える
+const playStats = (n, size, humanCount, games, seedTag) => {
+  const tries = [0, 0, 0, 0, 0], hits = [0, 0, 0, 0, 0];
+  let over4 = 0, slots = 0, met = 0;
+  for (let s = 0; s < games; s++) {
+    const g = new GameManager();
+    g.setupGame(Array.from({ length: n }, (_, i) => ({ name: `P${i}`, isCPU: i >= humanCount })), size, { seed: `${seedTag}${n}_${size}_${humanCount}_${s}`, maxTurns: 8 });
+    const streak = new Map([...g.players.keys()].map(id => [id, 0]));
+    const opp = new Map([...g.players.keys()].map(id => [id, new Set()]));
+    for (let t = 0; t < 8; t++) {
+      g.applyMoves(g.computeAutoMoves());
+      for (const [a, b] of g.getShowdownPairs()) { opp.get(a).add(b); opp.get(b).add(a); }
+      for (const id of g.players.keys()) {
+        const inLine = g.getAlignedOpponents(id).length > 0;
+        if (t < 7) {
+          const k = Math.min(streak.get(id), 4);
+          tries[k]++; if (inLine) hits[k]++;
+          slots++;
+        }
+        streak.set(id, inLine ? streak.get(id) + 1 : 0);
+        if (t < 7 && streak.get(id) > 4) over4++;
+      }
+      g.currentTurn++;
+    }
+    met += [...opp.values()].reduce((a, st) => a + st.size, 0) / (n * (n - 1));
+  }
+  return { rate: hits.map((h, k) => (tries[k] ? h / tries[k] : null)), over4, slots, met: met / games };
+};
+
+// 2026-12-20 ユーザーの希望「向かい合う人がいる確率はプレイヤーごとに定めて」。
+// ひとりひとり、自分が何ターン続けて向かい合ったかで 次に向かい合う確率が決まる（100・70・45・20・0%）。
+// 以前は「人間の誰かが」続いた回数で決めていたので、人間1人と CPU 5人だと CPU が 5ターン以上 続けて向かい合っていた
+test('each player has their own showdown chance by their own streak: 100, 70, 45, 20, 0 percent', () => {
+  for (const [n, size, h] of [[3, 6, 3], [4, 6, 1], [6, 7, 1], [6, 7, 6]]) {
+    const { rate, over4, slots } = playStats(n, size, h, 100, 'own');
+    const tag = `${n} players (${h} human) on ${size}x${size}: ${rate.map(r => r === null ? '-' : r.toFixed(2)).join('/')}`;
+    assert.ok(rate[0] >= 0.95, tag);
+    assert.ok(rate[1] >= 0.6 && rate[1] <= 0.8, tag);
+    assert.ok(rate[2] >= 0.35 && rate[2] <= 0.58, tag);
+    assert.ok(rate[3] === null || rate[3] <= 0.3, tag);
+    assert.ok(rate[4] === null || rate[4] <= 0.06, tag);
+    assert.ok(over4 <= slots * 0.002, `${tag}: ${over4} of ${slots} player-turns were a 5th showdown in a row`);
+  }
+});
+
+// 2026-12-20 ユーザーの希望「できるだけ色々な人と戦うようにして」。1試合で戦った相手が、ありうる組のうち どれだけか。
+// 以前は 3人 96%・4人 84%・5人 77%・6人 70%
+test('players meet many different opponents in a game', () => {
+  for (const [n, size, h, min] of [[3, 6, 3, 0.98], [4, 6, 4, 0.9], [5, 7, 5, 0.88], [6, 7, 2, 0.85]]) {
+    const { met } = playStats(n, size, h, 100, 'meet');
+    assert.ok(met >= min, `${n} players on ${size}x${size}: met ${met.toFixed(3)} of the possible opponents`);
+  }
+});
+
+test('guardsLeft shows how many more turns in a row まもる can be used', () => {
+  const g = makeGame([{ pos: { x: 0, y: 3 } }, { pos: { x: 3, y: 3 } }]);
+  assert.equal(g.guardsLeft('p0'), 2);
+  g.resolveTurn(act({ p0: { type: 'guard' } }));
+  assert.equal(g.guardsLeft('p0'), 1);
+  g.resolveTurn(act({ p0: { type: 'guard' } }));
+  assert.equal(g.guardsLeft('p0'), 0);
+  g.resolveTurn(act({ p0: { type: 'charge' } }));
+  assert.equal(g.guardsLeft('p0'), 2);
+});
+
+// 2026-12-20 ユーザーの希望「CPUはプレイヤーが選択する前からあらかじめその場に応じた選択を決めておいて」
+test('decideCPUActions decides every CPU up front, the same way for the same seed and turn', () => {
+  const make = () => {
+    const g = new GameManager();
+    g.setupGame([{ name: 'H' }, { name: 'C1', isCPU: true }, { name: 'C2', isCPU: true }], 5, { seed: 'pre' });
+    [{ x: 0, y: 2 }, { x: 4, y: 2 }, { x: 4, y: 0 }].forEach((pos, i) => { g.players.get(`p${i}`).pos = pos; });
+    return g;
+  };
+  const a = make().decideCPUActions();
+  assert.deepEqual([...a.keys()], ['p1', 'p2']);
+  assert.deepEqual([...a], [...make().decideCPUActions()]);
+  const g = make();
+  for (const [id, act1] of a) assert.ok(g.canUse(id, act1.type).ok, `${id}: ${act1.type}`);
+});
+
+test('CPU never guards or reflects when no aligned opponent can shoot, at every level', () => {
+  for (const diff of ['easy', 'normal', 'hard']) {
+    const g = aligned4(); g.cpuDifficulty = diff;
+    g.players.get('p2').ammo = 0; g.players.get('p3').ammo = 0; g.players.get('p0').ammo = 2;
+    for (let s = 0; s < 200; s++) assert.ok(!['guard', 'reflect'].includes(g.getCPUAction('p0', new SeededRandom(diff + 'nt' + s)).type), diff);
+  }
+});
+
+test('CPU with no たま guards against an armed opponent more often than it charges', () => {
+  for (const diff of ['normal', 'hard']) {
+    const g = aligned4(); g.cpuDifficulty = diff;
+    g.players.get('p0').ammo = 0; g.players.get('p2').ammo = 2;
+    let guard = 0;
+    for (let s = 0; s < 400; s++) if (g.getCPUAction('p0', new SeededRandom(diff + 'z' + s)).type === 'guard') guard++;
+    assert.ok(guard > 200, `${diff}: guarded ${guard}/400`);
+  }
+});
+
+test('CPU aims at an opponent who cannot guard any more', () => {
+  for (const [diff, min] of [['hard', 1], ['normal', 0.7]]) {
+    const g = aligned4(); g.cpuDifficulty = diff;
+    g.players.get('p0').ammo = 3;
+    g.players.get('p3').guardStreak = 2; // 右の相手は もう まもれない
+    let shots = 0, right = 0;
+    for (let s = 0; s < 400; s++) {
+      const a = g.getCPUAction('p0', new SeededRandom(diff + 'aim' + s));
+      if (a.type !== 'shoot') continue;
+      shots++; if (a.direction === 'right') right++;
+    }
+    assert.ok(shots > 100 && right / shots >= min, `${diff}: ${right}/${shots} shots at the open opponent`);
+  }
+});
+
+test('in the last spurt CPUs shoot more, since a hit is worth 3', () => {
+  const g = aligned4(); g.cpuDifficulty = 'normal';
+  g.maxTurns = 8;
+  const shootRate = (turn) => {
+    g.currentTurn = turn;
+    let n = 0;
+    for (let s = 0; s < 600; s++) {
+      g.players.get('p0').ammo = 2;
+      if (g.getCPUAction('p0', new SeededRandom('sp' + turn + s)).type === 'shoot') n++;
+    }
+    return n / 600;
+  };
+  const calm = shootRate(2), spurt = shootRate(7);
+  assert.ok(spurt > calm + 0.1, `calm ${calm}, spurt ${spurt}`);
+});
+
+// ==================== ギミック（設定で オン・オフ） ====================
+// 2026-12-20 ユーザーの希望「何か設定でギミックを追加できるようにしておいて（ギミックは おすすめで）」
+const gimmickGame = (gimmicks, n = 2, size = 5, seed = 'gm', maxTurns = 8) => {
+  const g = new GameManager();
+  g.setupGame(humans(n), size, { seed, maxTurns, gimmicks });
+  return g;
+};
+const occupiedCells = (g) => new Set([...g.players.values()].map(p => key(p.pos)));
+
+test('GIMMICKS lists the optional gimmicks, and every one is off unless turned on', () => {
+  assert.deepEqual(E.GIMMICKS.map(x => x.key), ['bigStar', 'ammoBox', 'happening']);
+  for (const x of E.GIMMICKS) for (const f of ['emoji', 'name', 'desc']) assert.equal(typeof x[f], 'string', `${x.key}.${f}`);
+  assert.deepEqual(E.HAPPENINGS.map(x => x.key), ['starRain', 'fullAmmo', 'shuffle', 'comeback']);
+  const g = gimmickGame(undefined);
+  assert.deepEqual(g.gimmicks, { bigStar: false, ammoBox: false, happening: false });
+  assert.equal(g.stars.filter(st => st.big).length, 0);
+  assert.deepEqual(g.boxes, []);
+  for (let t = 0; t < 8; t++) { g.currentTurn = t; assert.equal(g.isHappeningTurn(), false); }
+});
+
+test('でか⭐: one star on the board is big, worth 3 (6 in the last spurt), and another appears after it is picked', () => {
+  for (let s = 0; s < 20; s++) assert.equal(gimmickGame({ bigStar: true }, 3, 6, 'bs' + s).stars.filter(st => st.big).length, 1);
+  for (const [turn, points] of [[2, 3], [7, 6]]) {
+    const g = makeGame([{ pos: { x: 0, y: 0 } }, { pos: { x: 4, y: 4 } }], 5);
+    g.gimmicks.bigStar = true; g.maxTurns = 8; g.currentTurn = turn;
+    g.stars = [{ x: 1, y: 0, big: true }, { x: 3, y: 3 }];
+    const prev = positions(g);
+    g.applyMoves(new Map([['p0', { dir: 'right', dist: 2 }]]));
+    const { pickups } = g.collectStars(prev);
+    assert.deepEqual(pickups.map(k => [k.id, k.points, k.big]), [['p0', points, true]]);
+    assert.equal(g.players.get('p0').score, points);
+    assert.equal(g.stars.filter(st => st.big).length, 1, 'a new でか⭐ appears');
+    assert.ok(!g.stars.some(st => st.big && st.x === 1 && st.y === 0));
+  }
+});
+
+// 1こ だと 1試合に 0.4〜0.7回しか ひろわれないので、どの盤も 2こ
+test('たまボックス: two boxes sit on empty cells apart from the stars', () => {
+  for (const [size, count] of [[5, 2], [6, 2], [7, 2], [9, 2]]) for (let s = 0; s < 20; s++) {
+    const g = gimmickGame({ ammoBox: true }, 4, size, 'bx' + s);
+    assert.equal(g.boxes.length, count);
+    const used = new Set([...occupiedCells(g), ...g.stars.map(key)]);
+    assert.ok(g.boxes.every(b => !used.has(key(b))), `size ${size} seed ${s}`);
+    assert.equal(new Set(g.boxes.map(key)).size, count);
+  }
+});
+
+test('たまボックス: walking over a box gives 2 たま (up to 3), and the box moves somewhere else', () => {
+  for (const [ammo, gain] of [[0, 2], [2, 1]]) {
+    const g = makeGame([{ pos: { x: 0, y: 0 }, ammo }, { pos: { x: 4, y: 4 } }], 5);
+    g.gimmicks.ammoBox = true;
+    g.boxes = [{ x: 1, y: 0 }];
+    const prev = positions(g);
+    g.applyMoves(new Map([['p0', { dir: 'right', dist: 2 }]]));
+    const { boxPickups, boxSpawned } = g.collectStars(prev);
+    assert.deepEqual(boxPickups.map(k => [k.id, k.pos.x, k.pos.y, k.gain]), [['p0', 1, 0, gain]]);
+    assert.equal(g.players.get('p0').ammo, ammo + gain);
+    assert.equal(g.boxes.length, 1);
+    assert.deepEqual(boxSpawned, g.boxes);
+    const used = new Set([...occupiedCells(g), ...g.stars.map(key), '1,0']);
+    assert.ok(!used.has(key(g.boxes[0])), JSON.stringify(g.boxes));
+  }
+  // たまが いっぱいの人は ひろわない（ボックスは のこる）
+  const g = makeGame([{ pos: { x: 0, y: 0 }, ammo: 3 }, { pos: { x: 4, y: 4 } }], 5);
+  g.gimmicks.ammoBox = true;
+  g.boxes = [{ x: 1, y: 0 }];
+  const prev = positions(g);
+  g.applyMoves(new Map([['p0', { dir: 'right', dist: 2 }]]));
+  assert.deepEqual(g.collectStars(prev).boxPickups, []);
+  assert.deepEqual(g.boxes, [{ x: 1, y: 0 }]);
+});
+
+test('ハプニング: every third turn except the final one, only when turned on', () => {
+  for (const [maxTurns, want] of [[6, [2]], [8, [2, 5]], [12, [2, 5, 8]]]) {
+    const g = gimmickGame({ happening: true }, 2, 5, 'hp', maxTurns);
+    const got = [];
+    for (let t = 0; t < maxTurns; t++) { g.currentTurn = t; if (g.isHappeningTurn()) got.push(t); }
+    assert.deepEqual(got, want, `${maxTurns} turns`);
+  }
+});
+
+test('ハプニング: the roulette is fixed by the seed and turn, and skips ぎゃくてん while everyone is tied', () => {
+  const roll = (seed, turn, scores) => {
+    const g = gimmickGame({ happening: true }, 3, 6, seed);
+    g.currentTurn = turn;
+    if (scores) scores.forEach((sc, i) => { g.players.get(`p${i}`).score = sc; });
+    return g.rollHappening().key;
+  };
+  assert.equal(roll('r1', 2), roll('r1', 2));
+  const seen = new Set();
+  for (let s = 0; s < 80; s++) {
+    assert.notEqual(roll('tie' + s, 2), 'comeback');
+    seen.add(roll('gap' + s, 5, [3, 1, 0]));
+  }
+  assert.deepEqual([...seen].sort(), ['comeback', 'fullAmmo', 'shuffle', 'starRain']);
+});
+
+test('ハプニング: what each one does', () => {
+  // ほしの あめ：空いたマスに ⭐ が 3こ ふえる
+  let g = gimmickGame({ happening: true, ammoBox: true }, 4, 6, 'rain');
+  const before = g.stars.length;
+  let d = g.applyHappening('starRain');
+  assert.equal(d.key, 'starRain');
+  assert.equal(d.stars.length, 3);
+  assert.equal(g.stars.length, before + 3);
+  const cells = g.stars.map(key);
+  assert.equal(new Set(cells).size, cells.length);
+  assert.ok(cells.every(c => !occupiedCells(g).has(c) && !g.boxes.some(b => key(b) === c)));
+  // たま まんたん：みんな 3こに。ふえた数を返す
+  g = gimmickGame({ happening: true }, 3, 6, 'full');
+  g.players.get('p0').ammo = 0; g.players.get('p1').ammo = 2; g.players.get('p2').ammo = 3;
+  d = g.applyHappening('fullAmmo');
+  assert.deepEqual([...g.players.values()].map(p => p.ammo), [3, 3, 3]);
+  assert.deepEqual([...d.gains], [['p0', 3], ['p1', 1], ['p2', 0]]);
+  // せきがえ：みんな、だれかが いたマスへ うつる（同じマスに のこる人は いない）
+  for (let s = 0; s < 30; s++) {
+    g = gimmickGame({ happening: true }, 2 + (s % 5), 7, 'sh' + s);
+    const was = positions(g);
+    d = g.applyHappening('shuffle');
+    const now = positions(g);
+    assert.deepEqual([...now.values()].map(key).sort(), [...was.values()].map(key).sort());
+    for (const id of g.players.keys()) {
+      assert.notDeepEqual(now.get(id), was.get(id), `seed sh${s}: ${id} did not move`);
+      assert.deepEqual(d.from.get(id), was.get(id));
+      assert.deepEqual(d.to.get(id), now.get(id));
+    }
+  }
+  // ぎゃくてん チャンス：⭐ が いちばん すくない人（同点は みんな）に ⭐+2
+  g = gimmickGame({ happening: true }, 4, 6, 'cb');
+  [5, 1, 3, 1].forEach((sc, i) => { g.players.get(`p${i}`).score = sc; });
+  d = g.applyHappening('comeback');
+  assert.deepEqual(d.winners, ['p1', 'p3']);
+  assert.equal(d.points, 2);
+  assert.deepEqual([...g.players.values()].map(p => p.score), [5, 3, 3, 3]);
 });

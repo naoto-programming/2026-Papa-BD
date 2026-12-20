@@ -399,6 +399,14 @@ class GameRenderer {
     return this.runTimed('pickup', { t0 }, list.length ? ms : 0);
   }
 
+  // ---- 2026-12-20 追加。いまは 何もしない（すぐ resolve）。盤の演出を作るときに 中身を書く ----
+  // たまボックスを拾ったところの演出。boxPickups: game.collectStars() の boxPickups（[{ id, pos, gain }]）
+  playBoxPickups(boxPickups) { return Promise.resolve(); }
+  // ハプニングの演出。detail: game.applyHappening() の返り値（key ごとに stars / gains / from・to / winners）
+  playHappening(detail) { return Promise.resolve(); }
+  // 人間が選んでいるあいだ、もう行動を決めた CPU の駒の上に ふせたカードを出す。ids: CPU の id（null で消す）
+  setCpuReady(ids) { this.cpuReady = ids ? new Set(ids) : null; }
+
   // 向かい合った2人のあいだに、両はしからばちばちの稲妻をのばして にらみ合わせる。
   // pairs: game.getShowdownPairs()（[['p0','p1'], ...]）。opts.final（さいごのターン）なら金と赤で強めに。
   // 組がなければすぐ resolve する。真ん中の火花は SHOWDOWN_BURST のころに いちばん大きくはじける。
