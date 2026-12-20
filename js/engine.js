@@ -14,7 +14,7 @@ const SPURT_BONUS = { chargeGain: 2, hitPoints: 3, guardPoints: 1, reflectCost: 
 const MAX_GUARD_STREAK = 2;
 // 次のターンが向かい合い（人間の誰かが一直線に並ぶ）になる確率。添字は「向かい合いが何ターン続いたか」
 // 0=はじめ・何も起きなかった直後は必ず、1回目の後 50%、2回目の後 25%、3回目の後 10%、4回続いたら 0%（範囲外も 0%）
-// ただし、さいごのターンは続いた回数に関係なく必ず向かい合う（GameManager.forceShowdown）
+// ただし、さいごのターンは続いた回数に関係なく、全員が誰かと並ぶ（GameManager.forceAllInLine）
 const SHOWDOWN_CHANCE = [1, 0.5, 0.25, 0.1, 0];
 // 向かい合う／向かい合わない移動になるまで、移動を選び直す回数の上限
 const SHOWDOWN_TRIES = 12;
@@ -413,53 +413,153 @@ class GameManager {
   // 向かい合い（人間の誰かが一直線に並ぶ）になるかどうかを、向かい合いが続いたターン数 showdownStreak で決める。
   // なる確率は SHOWDOWN_CHANCE（はじめ・何も起きなかった直後 100%、1回後 50%、2回後 25%、3回後 10%、その後 0%）。
   // 決め方は席とターンで決まる乱数なので、同じシードなら同じ結果。
-  // 狙いどおりの移動になるまで乱数を変えて最大 SHOWDOWN_TRIES 回選び直し、だめなら1回目の移動にする
-  // （1回目は今までと同じ乱数）。4人以上だとほぼどんな移動でも誰かが並ぶので、「向かい合わない」を
-  // 狙ったときは1回目に落ちることが多い。それは仕様として許す。
-  // さいごのターンは必ず向かい合う。選び直しても並ばなければ forceShowdown で並ぶ移動を作る。
+  // 乱数を変えて SHOWDOWN_TRIES 通りの移動を作り、狙いどおりのものの中から いちばん駒が散らばるもの を選ぶ
+  // （2026-12-20 ユーザーの希望「一か所に集まっているので分散して」）。狙いどおりのものがなければ、
+  // いちばん散らばるもの。4人以上だとほぼどんな移動でも誰かが並ぶので、「向かい合わない」は叶わないことが多い。
+  // さいごのターンは、CPU もふくめて全員が誰かと並ぶ移動を選ぶ。なければ forceAllInLine で作る。
   computeAutoMoves() {
     const base = (this.seed || '') + '_' + this.currentTurn + '_allmoves';
     const final = this.isFinalTurn();
     const chance = final ? 1 : (SHOWDOWN_CHANCE[this.showdownStreak] ?? 0);
     const want = new SeededRandom(`${base}_want`).next() < chance;
-    let first = null;
+    const plans = [];
     for (let k = 0; k < SHOWDOWN_TRIES; k++) {
       const moves = this.planMoves(new SeededRandom(k === 0 ? base : `${base}_${k}`));
-      if (!first) first = moves;
-      if (this.hasShowdownAfter(moves) === want) return moves;
+      plans.push({ moves, after: this.afterMoves(moves) });
     }
-    return final ? this.forceShowdown(first) : first;
+    const fits = (pl) => final ? this.everyoneInLine(pl.after) : this.humansInLine(pl.after) === want;
+    const good = plans.filter(fits);
+    if (good.length) return this.mostSpread(good).moves;
+    const spread = this.mostSpread(plans).moves;
+    if (final) return this.forceAllInLine(spread);
+    if (want) return this.nudgeIntoLine(spread) || spread;
+    return spread;
   }
-  // 必ず向かい合いになる移動を作る（乱数は使わないので、同じ盤なら同じ結果）。
-  // 1) plan の1人だけ、ふつうの移動（1〜2マス）か「動かない」に変えてみる（席順・上下左右の順）
-  // 2) だめなら、だれも動かない。それで並ばなければ、並べる人（人間、いなければ誰か）の1人が
-  //    たて・よこにまっすぐダッシュして、誰かと同じ列・行に入る（いちばん近い組み合わせ）。
-  //    行き先のマスに誰かいたら、その人とはもう並んでいるはずなので、ダッシュは必ず成功する。
-  forceShowdown(plan) {
+  // 向かい合いにしたいのに どの移動でも並ばなかったとき、1人だけ ふつうの移動（1〜2マスか動かない）に
+  // 変えて並ぶものを探す。なければ2人の移動を変えて探す。見つかった中で いちばん散らばるものを返す。なければ null
+  nudgeIntoLine(plan) {
     const ids = [...this.players.keys()].sort();
-    const options = [null];
-    for (const dir of DIRECTIONS) for (const dist of [1, 2]) options.push({ dir, dist });
+    const options = [null, ...DIRECTIONS.flatMap(dir => [{ dir, dist: 1 }, { dir, dist: 2 }])];
+    const set = (moves, id, m) => { if (m) moves.set(id, m); else moves.delete(id); };
+    const found = [];
+    const tryMoves = (moves) => { const after = this.afterMoves(moves); if (this.humansInLine(after)) found.push({ moves, after }); };
+    for (const id of ids) for (const m of options) { const moves = new Map(plan); set(moves, id, m); tryMoves(moves); }
+    if (!found.length) {
+      for (let i = 0; i < ids.length; i++) for (let j = i + 1; j < ids.length; j++) {
+        for (const a of options) for (const b of options) {
+          const moves = new Map(plan); set(moves, ids[i], a); set(moves, ids[j], b); tryMoves(moves);
+        }
+      }
+    }
+    return found.length ? this.mostSpread(found).moves : null;
+  }
+  // plans（{ moves, after }）のうち、駒がいちばん散らばるもの（同点なら先のもの）
+  mostSpread(plans) {
+    let best = plans[0], bestScore = -Infinity;
+    for (const pl of plans) {
+      const score = this.spreadScore(pl.after);
+      if (score > bestScore) { best = pl; bestScore = score; }
+    }
+    return best;
+  }
+  // 散らばり具合：それぞれの駒から いちばん近い駒までの距離（マンハッタン）の合計。
+  // 盤の半分より遠くは同じとみなす（すみっこに張りつくのを好まないように）
+  spreadScore(players) {
+    const ps = [...players.values()];
+    const cap = this.spreadCap();
+    let sum = 0;
+    for (const p of ps) {
+      let near = Infinity;
+      for (const q of ps) if (q !== p) near = Math.min(near, Math.abs(q.pos.x - p.pos.x) + Math.abs(q.pos.y - p.pos.y));
+      sum += Math.min(cap, near);
+    }
+    return sum;
+  }
+  // これより遠くはなれても「よく散らばった」とは数えない距離（離れすぎると、次のターンに並べなくなる）
+  spreadCap() { return Math.ceil(this.mapSize / 2); }
+  // moves を適用したあとの盤（コピー）。本物の盤は変えない
+  afterMoves(moves) {
+    const clone = new Map([...this.players].map(([id, p]) => [id, { ...p, pos: { ...p.pos } }]));
+    new TurnResolver(clone, this.mapSize).resolveAutoMoves(moves);
+    return clone;
+  }
+  // 全員が、ほかの誰かと一直線に並んでいるか
+  everyoneInLine(players = this.players) {
+    return [...players.keys()].every(id => this.getAlignedOpponents(id, players).length > 0);
+  }
+  // 全員が並ぶ移動を作る（さいごのターン用。乱数は使わないので、同じ盤なら同じ結果）。
+  // plan で動いたあと、まだ誰とも並んでいない人（席順）だけ、もとの位置から まっすぐ（または動かずに）
+  // 誰かと同じ列・行の空きマスへ行き先を変える。いちばん近いマスを選ぶ。
+  // 並んでいない人がどいても、ほかの人の並びは くずれない（その人と並んでいた人はいない）。
+  // 行き先が見つからないときは dashAllInLine（必ずできる）。
+  forceAllInLine(plan) {
+    const ids = [...this.players.keys()].sort();
+    const orig = new Map(ids.map(id => [id, { ...this.players.get(id).pos }]));
+    const after = this.afterMoves(plan);
+    const pos = new Map(ids.map(id => [id, { ...after.get(id).pos }]));
     for (const id of ids) {
-      for (const m of options) {
-        const moves = new Map(plan);
-        if (m) moves.set(id, m); else moves.delete(id);
-        if (this.hasShowdownAfter(moves)) return moves;
+      if (this.lineMate(pos, id, pos.get(id))) continue;
+      const o = orig.get(id);
+      let best = null;
+      const consider = (c, d) => {
+        if (this.cellFree(pos, id, c) && this.lineMate(pos, id, c) && (!best || d < best.d)) best = { x: c.x, y: c.y, d };
+      };
+      consider(o, 0);
+      for (const dir of DIRECTIONS) {
+        const v = DIR_VEC[dir];
+        for (let d = 1; d < this.mapSize; d++) {
+          const c = { x: o.x + v.x * d, y: o.y + v.y * d };
+          if (!this.isInside(c)) break;
+          consider(c, d);
+        }
       }
+      if (!best) return this.dashAllInLine();
+      pos.set(id, { x: best.x, y: best.y });
     }
-    const stay = new Map();
-    if (this.hasShowdownAfter(stay)) return stay;
-    const all = ids.map(id => this.players.get(id));
-    const humans = all.filter(p => !p.isCPU);
-    let best = null;
-    for (const p of (humans.length ? humans : all)) {
-      for (const o of all) {
-        if (o.id === p.id) continue;
-        const dx = o.pos.x - p.pos.x, dy = o.pos.y - p.pos.y;
-        const dashes = [{ dir: dx > 0 ? 'right' : 'left', dist: Math.abs(dx) }, { dir: dy > 0 ? 'down' : 'up', dist: Math.abs(dy) }];
-        for (const d of dashes) if (d.dist > 0 && (!best || d.dist < best.dist)) best = { id: p.id, dir: d.dir, dist: d.dist };
+    return GameManager.movesBetween(orig, pos);
+  }
+  // だれも動かず、誰とも並んでいない人（席順）が、いちばん近い人の列か行へ まっすぐダッシュする。
+  // 並んでいない人の行と列には誰もいないので、行き先のマスはいつも空いていて、必ず全員が並ぶ
+  dashAllInLine() {
+    const ids = [...this.players.keys()].sort();
+    const orig = new Map(ids.map(id => [id, { ...this.players.get(id).pos }]));
+    const pos = new Map(ids.map(id => [id, { ...orig.get(id) }]));
+    for (const id of ids) {
+      const p = pos.get(id);
+      if (this.lineMate(pos, id, p)) continue;
+      let best = null;
+      for (const o of ids) {
+        if (o === id) continue;
+        const q = pos.get(o);
+        for (const c of [{ x: q.x, y: p.y }, { x: p.x, y: q.y }]) {
+          const d = Math.abs(c.x - p.x) + Math.abs(c.y - p.y);
+          if (d > 0 && (!best || d < best.d)) best = { x: c.x, y: c.y, d };
+        }
       }
+      if (best) pos.set(id, { x: best.x, y: best.y });
     }
-    return best ? new Map([[best.id, { dir: best.dir, dist: best.dist }]]) : stay;
+    return GameManager.movesBetween(orig, pos);
+  }
+  // pos（Map id→{x,y}）で、id 以外の誰かが c と同じ列か行にいるか
+  lineMate(pos, id, c) {
+    for (const [o, q] of pos) if (o !== id && (q.x === c.x || q.y === c.y)) return true;
+    return false;
+  }
+  // pos で、id 以外の誰も c にいないか
+  cellFree(pos, id, c) {
+    for (const [o, q] of pos) if (o !== id && q.x === c.x && q.y === c.y) return false;
+    return true;
+  }
+  isInside(c) { return c.x >= 0 && c.x < this.mapSize && c.y >= 0 && c.y < this.mapSize; }
+  // from から to へ、それぞれ まっすぐ1回で動く移動（動かない人は入れない）
+  static movesBetween(from, to) {
+    const moves = new Map();
+    for (const [id, a] of from) {
+      const b = to.get(id), dx = b.x - a.x, dy = b.y - a.y;
+      if (dx === 0 && dy === 0) continue;
+      moves.set(id, { dir: dx > 0 ? 'right' : dx < 0 ? 'left' : dy > 0 ? 'down' : 'up', dist: Math.abs(dx) + Math.abs(dy) });
+    }
+    return moves;
   }
   // 向かい合っている2人の組（弾が届く、いちばん近い相手どうし）。同じ組は1回だけ、席順に並べる
   getShowdownPairs() {
@@ -480,18 +580,16 @@ class GameManager {
   }
   // moves を適用したとき、humansInLine になるか。盤は変えない。
   hasShowdownAfter(moves) {
-    const clone = new Map([...this.players].map(([id, p]) => [id, { ...p, pos: { ...p.pos } }]));
-    new TurnResolver(clone, this.mapSize).resolveAutoMoves(moves);
-    return this.humansInLine(clone);
+    return this.humansInLine(this.afterMoves(moves));
   }
   planMoves(rng) {
-    // 全プレイヤー分の移動を一括で決める（3ターン周期：1,2はランダム、3は近づく）
+    // 全プレイヤー分の移動を一括で決める（3ターン周期：1,2はランダム、3は はなれる）
     const moves = new Map();
     const dirCounts = { up: 0, down: 0, left: 0, right: 0 };
 
     // 周期判定：this.currentTurn は 0 始まり。ユーザーの指定に合わせるため、
-    // ターン番号 0,1 -> ランダム（1,2 回目）、ターン番号 2 -> 近づく（3回目）、その後繰り返し
-    const phase = this.currentTurn % 3; // 0 or 1 => random, 2 => approach
+    // ターン番号 0,1 -> ランダム（1,2 回目）、ターン番号 2 -> はなれる（3回目）、その後繰り返し
+    const phase = this.currentTurn % 3; // 0 or 1 => random, 2 => spread
 
     const ids = Array.from(this.players.keys()).sort();
     for (const id of ids) {
@@ -521,47 +619,23 @@ class GameManager {
         continue;
       }
 
-      // phase === 2: 近づく（最も近い相手にマンハッタン距離を縮める方向を選ぶ）
-      // 近い相手を見つける
-      let bestTarget = null;
-      let bestDist = Infinity;
-      for (const [oid, op] of this.players) {
-        if (oid === id) continue;
-        if (!op.isAlive) continue; // 生存しているプレイヤーのみをターゲットにする
-        const dist = Math.abs(op.pos.x - player.pos.x) + Math.abs(op.pos.y - player.pos.y);
-        if (dist < bestDist) { bestDist = dist; bestTarget = op; }
+      // phase === 2: はなれる（いちばん近い相手から いちばん遠くなる方向と歩数）。
+      // 2026-12-20 ユーザーの希望「一か所に集まっているので分散して」で、近づく から変えた。
+      // 向かい合いは computeAutoMoves が選ぶので、近づかなくても たたかいは起きる
+      let best = null;
+      for (const dir of validDirs) {
+        for (const dist of [1, 2]) {
+          const d = this.fitDist(player.pos, dir, dist);
+          const v = DIR_VEC[dir];
+          const np = { x: player.pos.x + v.x * d, y: player.pos.y + v.y * d };
+          let near = Infinity;
+          for (const [oid, op] of this.players) if (oid !== id) near = Math.min(near, Math.abs(op.pos.x - np.x) + Math.abs(op.pos.y - np.y));
+          const score = Math.min(near, this.spreadCap()) - dirCounts[dir] * 0.5 + rng.next() * 0.25;
+          if (!best || score > best.score) best = { dir, dist: d, score };
+        }
       }
-
-      if (!bestTarget) {
-        // 対象がいない（単独）場合はランダム（1-2マス）
-        const moveDist = rng.next() < 0.5 ? 1 : 2;
-        const pick = rng.pick(validDirs);
-        moves.set(id, { dir: pick, dist: this.fitDist(player.pos, pick, moveDist) }); dirCounts[pick]++; continue;
-      }
-
-      // 目標に近づく方向の候補を選出
-      const approachDirs = [];
-      if (bestTarget.pos.x > player.pos.x && validDirs.includes('right')) approachDirs.push('right');
-      if (bestTarget.pos.x < player.pos.x && validDirs.includes('left')) approachDirs.push('left');
-      if (bestTarget.pos.y > player.pos.y && validDirs.includes('down')) approachDirs.push('down');
-      if (bestTarget.pos.y < player.pos.y && validDirs.includes('up')) approachDirs.push('up');
-
-      // 優先候補が空ならランダム
-      let pick = null;
-      if (approachDirs.length > 0) {
-        // 同方向への偏りを減らすため、dirCounts を考慮して最少のものを選ぶ
-        approachDirs.sort((a, b) => dirCounts[a] - dirCounts[b]);
-        const minCount = dirCounts[approachDirs[0]];
-        const bests = approachDirs.filter(d => dirCounts[d] === minCount);
-        pick = rng.pick(bests);
-      } else {
-        // 近づけない場合は、可能な方向の中からランダム
-        pick = rng.pick(validDirs);
-      }
-
-      const moveDist = rng.next() < 0.5 ? 1 : 2;
-      moves.set(id, { dir: pick, dist: this.fitDist(player.pos, pick, moveDist) });
-      dirCounts[pick]++;
+      moves.set(id, { dir: best.dir, dist: best.dist });
+      dirCounts[best.dir]++;
     }
 
     return moves;

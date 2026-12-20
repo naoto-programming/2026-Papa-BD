@@ -16,13 +16,48 @@
   body{background:#0a0a0f;color:#e0e0e0;font-family:system-ui,-apple-system,sans-serif;overflow:hidden;touch-action:none;height:100dvh;font-size:16px}
   #app{width:100vw;height:100dvh;display:flex;flex-direction:column}
 
+  /* ==================== もり上がり（ラストスパートに向けて あつくなる）js/app.js の showHeat ==================== */
+  /* --heat は 1ターン目 0 → ラストスパート 1。盤のまわりの色が ターンごとに じわっと あたたかくなる。
+     --heat-line（ヘッダーと下のパネルのふち）は あい色 → オレンジ、--heat-soft（まわりの枠）は 少しおさえた色 */
+  body{--heat:0;--heat-line:rgb(calc(30 + 225 * var(--heat)),calc(30 + 77 * var(--heat)),calc(46 + 7 * var(--heat)));--heat-soft:rgb(calc(30 + 140 * var(--heat)),calc(30 + 34 * var(--heat)),calc(46 - 8 * var(--heat)));--heat-panel:rgb(calc(18 + 30 * var(--heat)),calc(18 + 4 * var(--heat)),calc(26 - 8 * var(--heat)));background-color:rgb(calc(10 + 30 * var(--heat)),calc(10 + 2 * var(--heat)),calc(15 - 5 * var(--heat)));transition:background-color 1.2s ease}
+  /* すきまから見える ほてり（下から赤く、上から少し）。--heat の分だけ見える */
+  #app{position:relative;isolation:isolate}
+  #app::before{content:'';position:absolute;inset:0;z-index:-1;pointer-events:none;opacity:var(--heat);transition:opacity 1.2s ease;background:radial-gradient(120% 55% at 50% 112%,rgba(255,90,20,.55),transparent 72%),radial-gradient(90% 35% at 50% -10%,rgba(255,60,40,.3),transparent 70%)}
+  /* ラストスパート中だけ、画面のふちが ほのおのように ゆらめく（さいごのターンは もっと赤く はやく）。ふちの近くだけ光るので文字は読める */
+  #heat-edge{position:fixed;inset:0;z-index:60;pointer-events:none;opacity:0;transition:opacity .9s ease;box-shadow:inset 0 0 14px 3px rgba(255,110,30,.75),inset 0 0 60px 6px rgba(255,70,20,.18)}
+  #heat-edge::before{content:'';position:absolute;inset:0;opacity:.5;box-shadow:inset 0 0 22px 5px rgba(255,200,60,.6)}
+  body[data-heat=spurt] #heat-edge,body[data-heat=final] #heat-edge{opacity:1}
+  body[data-heat=spurt] #heat-edge::before{animation:edge-flicker 1.3s ease-in-out infinite alternate}
+  body[data-heat=final] #heat-edge{box-shadow:inset 0 0 16px 4px rgba(255,45,45,.8),inset 0 0 80px 10px rgba(255,40,20,.24)}
+  body[data-heat=final] #heat-edge::before{box-shadow:inset 0 0 26px 7px rgba(255,211,42,.65);animation:edge-flicker .7s ease-in-out infinite alternate}
+  @keyframes edge-flicker{0%{opacity:.1}30%{opacity:.85}55%{opacity:.35}80%{opacity:.75}100%{opacity:1}}
+
   /* ヘッダー */
-  #header{background:#12121a;padding:max(10px, env(safe-area-inset-top)) 16px 10px;display:flex;justify-content:space-between;align-items:center;border-bottom:2px solid #1e1e2e;flex-shrink:0;min-height:50px}
-  #header h1{font-size:24px;color:#ff4757;font-weight:800}
+  #header{background-color:var(--heat-panel);padding:max(10px, env(safe-area-inset-top)) 16px 10px;display:flex;justify-content:space-between;align-items:center;gap:10px;border-bottom:2px solid var(--heat-line);flex-shrink:0;min-height:50px;transition:background-color 1.2s ease,border-color 1.2s ease}
+  body[data-heat=spurt] #header,body[data-heat=final] #header{background-image:linear-gradient(0deg,rgba(255,90,20,.22),transparent 70%)}
+  /* あついときは 文字に かげをつけて 赤い光の上でも読めるように。さいごのターンは タイトルが金色 */
+  body[data-heat=spurt] #header h1,body[data-heat=final] #header h1{text-shadow:0 0 3px #1a0505,0 2px 3px #000}
+  body[data-heat=final] #header h1{color:#ffd32a}
+  body[data-heat=spurt] #turn-info,body[data-heat=final] #turn-info{color:#fff;text-shadow:0 0 3px #1a0505,0 1px 3px #000}
+  #header h1{font-size:24px;color:#ff4757;font-weight:800;white-space:nowrap}
   #turn-box{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:center}
-  #turn-info{font-size:16px;color:#888;font-weight:600}
-  #spurt-badge{font-size:14px;font-weight:900;color:#fff;background:linear-gradient(90deg,#ff6b35,#ffa502);border-radius:999px;padding:3px 10px;animation:pulse 1s ease-in-out infinite}
+  #turn-info{font-size:16px;color:#888;font-weight:600;white-space:nowrap}
+  /* 大きくすると となりの「ターン 5 / 6」に かぶるので、光だけ ふくらませる */
+  #spurt-badge{font-size:14px;font-weight:900;color:#fff;white-space:nowrap;background:linear-gradient(90deg,#ff6b35,#ffa502);border-radius:999px;padding:3px 10px;animation:badge-glow 1s ease-in-out infinite}
   #spurt-badge.hidden{display:none}
+  @keyframes badge-glow{0%,100%{box-shadow:0 0 0 0 rgba(255,159,26,.7)}50%{box-shadow:0 0 0 4px rgba(255,159,26,.25),0 0 16px rgba(255,107,53,.9)}}
+
+  /* ターンゲージ：1ターン1こ。ラストスパートの 🔥 にむかって うまっていく。色は そのターンの あつさ（--h） */
+  #turn-gauge{display:flex;align-items:center;gap:4px;height:22px}
+  .pip{display:block;flex-shrink:0;width:16px;height:12px;border-radius:3px;border:1px solid #3a3a4e;background:rgba(255,255,255,.06);transform:skewX(-14deg);--pc:rgb(calc(112 + 143 * var(--h)),calc(161 - 64 * var(--h)),calc(255 - 220 * var(--h)))}
+  .pip.done,.pip.now{background:var(--pc);border-color:var(--pc)}
+  .pip.now{height:19px;box-shadow:0 0 0 2px rgba(255,255,255,.85),0 0 10px var(--pc);animation:pip-in .45s cubic-bezier(.34,1.56,.64,1)}
+  .pip.spurt{border-color:#ff9f1a}
+  .pip.spurt.done,.pip.spurt.now{background:linear-gradient(0deg,#ff3f34,#ffd32a);border-color:#ffd32a}
+  .pip.final.now{box-shadow:0 0 0 2px #fff,0 0 14px #ff3f34}
+  .gauge-flag{flex-shrink:0;font-size:18px;line-height:1;margin:0 1px;opacity:.55;filter:grayscale(.7)}
+  .gauge-flag.lit{opacity:1;filter:drop-shadow(0 0 6px #ff9f1a);transform:scale(1.25)}
+  @keyframes pip-in{0%{transform:skewX(-14deg) scaleY(.2)}100%{transform:skewX(-14deg)}}
   #timer{font-size:32px;font-weight:900;color:#ff4757;font-variant-numeric:tabular-nums;min-width:80px;text-align:right}
   #timer.urgent{animation:pulse .4s ease-in-out infinite;color:#ff6b81}
   @keyframes pulse{0%,100%{transform:scale(1)}50%{transform:scale(1.15)}}
@@ -31,7 +66,7 @@
   #main-area{flex:1;display:flex;gap:8px;padding:8px;min-height:0}
 
   /* 左パネル：プレイヤー情報 */
-  #left-panel{width:160px;background:#161620;border:2px solid #1e1e2e;border-radius:8px;padding:12px;overflow-y:auto;flex-shrink:0}
+  #left-panel{width:160px;background:#161620;border:2px solid var(--heat-soft);border-radius:8px;padding:12px;overflow-y:auto;flex-shrink:0;transition:border-color 1.2s ease}
   #left-panel::-webkit-scrollbar{width:6px}
   #left-panel::-webkit-scrollbar-thumb{background:#2a2a3a;border-radius:3px}
   .player-info-item{background:#0a0a10;border:1px solid #2a2a3a;border-radius:8px;padding:10px;margin-bottom:8px}
@@ -42,6 +77,17 @@
   .stat-label{color:#888}
   .stat-value{font-weight:700;color:#2ed573;font-size:15px}
   .player-info-item.active{border-color:#ff4757;background:rgba(255,71,87,.08)}
+  /* 順位：みんな同じ ⭐ のあいだは出さない。チップの左上に はる 小さなシール（盤のコマと同じ左上。名前の はばを へらさない）。
+     1いは 👑 で、チップのふちが金色 */
+  .player-info-item{position:relative}
+  .player-info-name .pname{min-width:0;overflow-wrap:anywhere}
+  .player-info-item.lead{border-color:#feca57;box-shadow:0 0 10px rgba(254,202,87,.3)}
+  .rank-badge{position:absolute;z-index:1;top:-8px;left:-5px;font-size:12px;font-weight:900;line-height:1;white-space:nowrap;padding:2px 6px;border-radius:999px;background:#2a2a3a;color:#ccd;box-shadow:0 0 0 2px #0a0a10}
+  .rank-badge.first{top:-12px;left:-6px;font-size:18px;padding:0;background:none;box-shadow:none;filter:drop-shadow(0 0 4px rgba(254,202,87,.7))}
+  .rank-badge.r2{background:#dfe6ee;color:#1a1030;box-shadow:none}
+  .rank-badge.r3{background:#e1a95f;color:#1a1030;box-shadow:none}
+  .rank-badge.pop{animation:rank-pop .55s cubic-bezier(.34,1.56,.64,1)}
+  @keyframes rank-pop{0%{transform:scale(0) rotate(-30deg)}100%{transform:none}}
 
   /* 中央エリア：フェーズ表示＋盤面 */
   #center-area{flex:1;display:flex;flex-direction:column;min-height:0}
@@ -49,11 +95,11 @@
   #phase-text{font-size:18px;font-weight:900;color:#70a1ff;letter-spacing:1px}
 
   /* ゲーム画面 */
-  #game-container{flex:1;display:flex;justify-content:center;align-items:center;position:relative;background:#07070a;border:2px solid #1e1e2e;border-radius:8px;min-height:0}
+  #game-container{flex:1;display:flex;justify-content:center;align-items:center;position:relative;background:#07070a;border:2px solid var(--heat-soft);border-radius:8px;min-height:0;transition:border-color 1.2s ease}
   #game-canvas{max-width:100%;max-height:100%;object-fit:contain;border-radius:6px}
 
   /* 右パネル：ログ */
-  #right-panel{width:200px;background:#0a0a0f;border:2px solid #1e1e2e;border-radius:8px;padding:12px;overflow-y:auto;flex-shrink:0;display:flex;flex-direction:column}
+  #right-panel{width:200px;background:#0a0a0f;border:2px solid var(--heat-soft);border-radius:8px;padding:12px;overflow-y:auto;flex-shrink:0;display:flex;flex-direction:column;transition:border-color 1.2s ease}
   #right-panel::-webkit-scrollbar{width:6px}
   #right-panel::-webkit-scrollbar-thumb{background:#2a2a3a;border-radius:3px}
   #log-panel{flex:1;overflow-y:auto;font-size:15px;line-height:2;color:#ccc}
@@ -68,7 +114,7 @@
   .log-charge{color:#2ed573;background:rgba(46,213,115,.08)}
 
   /* 行動選択パネル（下部） */
-  #action-panel{background:#12121a;border-top:2px solid #1e1e2e;flex-shrink:0;padding:8px 8px max(8px, env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:6px}
+  #action-panel{background-color:var(--heat-panel);border-top:2px solid var(--heat-line);flex-shrink:0;padding:8px 8px max(8px, env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:6px;transition:background-color 1.2s ease,border-color 1.2s ease}
   #action-buttons{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
   #action-panel.targeting #action-buttons{display:none}
   .action-btn{padding:10px 6px;border:2px solid #2a2a3a;border-radius:12px;background:#1a1a25;color:#eee;font-size:13px;cursor:pointer;transition:all .15s;display:flex;flex-direction:column;align-items:center;gap:3px;min-height:92px;justify-content:center;-webkit-tap-highlight-color:transparent;position:relative;overflow:hidden}
@@ -81,7 +127,12 @@
   .action-btn.unusable .action-note{color:#ff6b81}
   .action-icon{font-size:34px;line-height:1.1;filter:drop-shadow(0 2px 4px rgba(0,0,0,.5))}
   .action-name{font-weight:900;font-size:18px}
-  .action-note{font-size:13px;color:#9aa;font-weight:700}
+  .action-note{font-size:13px;color:#9aa;font-weight:700;text-align:center;line-height:1.25;word-break:keep-all;overflow-wrap:anywhere}
+  /* ラストスパート：使える わざは パワーアップ。🔥 と ほのおの ふちで、つよくなったことを 黄色で書く */
+  .action-btn.powered{border-color:#ff9f1a;background:linear-gradient(180deg,#43180a,#200b07);box-shadow:0 0 14px rgba(255,120,30,.5),inset 0 0 18px rgba(255,90,20,.28)}
+  .action-btn.powered::after{content:'🔥';position:absolute;top:5px;right:7px;font-size:18px;line-height:1;filter:drop-shadow(0 0 4px rgba(255,140,30,.9))}
+  .action-btn.powered .action-note{color:#ffd32a;font-size:15px;font-weight:900;text-shadow:0 0 8px rgba(255,140,30,.6)}
+  .action-btn.powered:hover,.action-btn.powered.selected{border-color:#ffd32a}
   #player-stats-display{display:flex;justify-content:center;align-items:center;gap:20px;padding:8px;background:#12121a;border-radius:10px;border:1px solid #2a2a3a}
   #player-stats-display.idle{visibility:hidden}
   #ammo-display{color:#48dbfb;letter-spacing:2px}
@@ -214,6 +265,23 @@
   @keyframes vs-mark{0%,24%{transform:scale(3) rotate(-14deg);opacity:0}32%{transform:scale(.86) rotate(-8deg);opacity:1}37%{transform:scale(1.12) rotate(-8deg)}42%{transform:rotate(-8deg)}45%{transform:translate(-4px,3px) rotate(-8deg)}48%{transform:translate(4px,-3px) rotate(-8deg)}51%{transform:translate(-2px,1px) rotate(-8deg)}54%,86%{transform:rotate(-8deg);opacity:1}100%{transform:scale(1.5) rotate(-8deg);opacity:0}}
   @keyframes vs-bolt{0%,28%{opacity:0}31%{opacity:1}35%{opacity:.25}39%{opacity:1}46%{opacity:.5}50%,86%{opacity:1}100%{opacity:0}}
 
+  /* わざ パワーアップ！（ラストスパートの帯のあと）：ほのおの ふちの カードが ぽんと出て、4つの わざが 順番に ぴょん */
+  .power{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:12px;background:radial-gradient(ellipse at center,rgba(30,4,0,.7),rgba(30,4,0,.25) 70%,transparent);animation:power-bg var(--d) ease both}
+  .power-card{position:relative;width:min(94vw,780px);padding:12px clamp(10px,2.4vw,22px) 16px;border-radius:18px;text-align:center;background:repeating-linear-gradient(-60deg,rgba(255,211,42,.06) 0 18px,transparent 18px 36px),linear-gradient(180deg,#4a0d06,#1c0604);border:4px solid #ffd32a;box-shadow:0 0 0 4px var(--ink),0 0 50px rgba(255,120,30,.8),inset 0 0 30px rgba(255,80,20,.4);animation:power-card var(--d) cubic-bezier(.2,.9,.3,1) both}
+  .power-head{display:inline-block;font-size:clamp(28px,6vw,54px);font-weight:900;font-style:italic;line-height:1.15;white-space:nowrap;color:#fff;padding:0 .2em;transform:skewX(-6deg);text-shadow:3px 0 #7a0010,-3px 0 #7a0010,0 3px #7a0010,0 -3px #7a0010,2px 2px #7a0010,-2px -2px #7a0010,2px -2px #7a0010,-2px 2px #7a0010,6px 7px 0 #7a0010,0 0 26px rgba(255,211,42,.85)}
+  .power-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:clamp(6px,1.4vw,12px);margin-top:8px}
+  .power-tile{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;padding:10px 4px 12px;border-radius:12px;border:3px solid #ff9f1a;background:rgba(0,0,0,.4);box-shadow:inset 0 -10px 22px rgba(255,90,20,.3);animation:power-tile var(--d) cubic-bezier(.34,1.56,.64,1) both;animation-delay:calc(var(--i) * 60ms)}
+  .power-tile::after{content:'UP!';position:absolute;top:-10px;right:-6px;font-size:13px;font-weight:900;font-style:italic;color:var(--ink);background:#ffd32a;padding:2px 7px;border-radius:999px;box-shadow:0 0 0 2px var(--ink);transform:rotate(10deg)}
+  .power-icon{font-size:clamp(32px,5.4vw,48px);line-height:1.1}
+  .power-name{font-size:clamp(15px,2.2vw,20px);font-weight:900;color:#fff}
+  .power-note{font-size:clamp(18px,2.9vw,28px);font-weight:900;line-height:1.2;color:#ffd32a;word-break:keep-all;overflow-wrap:anywhere;text-shadow:2px 2px 0 #7a0010,0 0 12px rgba(255,140,30,.7)}
+  @media (max-width: 600px) {
+    .power-grid{grid-template-columns:1fr 1fr;gap:10px}
+  }
+  @keyframes power-bg{0%{opacity:0}10%{opacity:1}85%{opacity:1}100%{opacity:0}}
+  @keyframes power-card{0%{transform:scale(.25) rotate(-10deg);opacity:0}10%{transform:scale(1.06) rotate(2deg);opacity:1}15%{transform:scale(1) rotate(0)}86%{transform:scale(1);opacity:1}100%{transform:translateY(-30px) scale(.92);opacity:0}}
+  @keyframes power-tile{0%,5%{transform:scale(0) rotate(-12deg);opacity:0}13%{transform:scale(1.12) rotate(3deg);opacity:1}18%{transform:none}100%{transform:none;opacity:1}}
+
   /* 紙吹雪。1まいずつ transform だけで動いて、終わったら消える */
   .cf-batch{position:absolute;inset:0}
   .cf{position:absolute;display:block;width:9px;height:14px;margin:-7px 0 0 -4px;border-radius:2px;font-style:normal}
@@ -251,6 +319,7 @@
   .rules,.advanced{margin-top:14px;text-align:left;font-size:14px;color:#aaa;line-height:1.7}
   .rules summary,.advanced summary{cursor:pointer;color:#70a1ff;font-weight:700}
   .rules ul{padding-left:18px;margin-top:6px}
+  .rules .rules-power{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));column-gap:10px;list-style:none;padding:4px 8px;margin:4px 0 2px;border:1px solid rgba(255,159,26,.5);border-radius:8px;background:rgba(255,90,20,.08);color:#ffd32a;font-weight:700}
   .advanced .setup-grid{margin-top:6px}
 
   /* ボーナス⭐はっぴょう */
@@ -307,12 +376,36 @@
     #left-panel{width:auto;padding:6px;overflow-x:auto;overflow-y:hidden;flex-shrink:0}
     #players-info{display:flex;gap:6px}
     #players-info .player-info-item{margin:0;padding:6px 8px;flex:1 1 0;min-width:0}
-    #players-info .player-info-name{font-size:13px;margin-bottom:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    #players-info .player-info-name{font-size:13px;margin-bottom:2px;white-space:nowrap;overflow:hidden;gap:4px}
+    #players-info .pname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    /* 順位のシールが 上で切れないように */
+    #left-panel{padding-top:10px}
+    #players-info .rank-badge{top:-8px;left:-4px;font-size:11px;padding:2px 5px}
+    #players-info .rank-badge.first{top:-11px;left:-5px;font-size:16px}
     #players-info .player-info-stats{font-size:12px;line-height:1.4;display:flex;gap:8px;white-space:nowrap}
     #players-info .stat-line{margin:0;gap:2px}
     #players-info .stat-word{display:none}
     #players-info .stat-value{font-size:13px}
     #right-panel{display:none}
+  }
+
+  /* スマホ: ヘッダーは ⚔️ だけにして、ターンの文字と 🔥 の札を1行目、ゲージを2行目に */
+  @media (max-width: 600px) {
+    #header{padding-left:10px;padding-right:10px;gap:8px}
+    #header h1{font-size:22px}
+    .title-word,.badge-long{display:none}
+    #turn-box{flex:1;row-gap:3px;column-gap:6px}
+    #turn-info{font-size:14px}
+    #spurt-badge{font-size:12px;padding:2px 8px}
+    #turn-gauge{order:2;flex-basis:100%;justify-content:center;gap:3px;height:18px}
+    .pip{width:12px;height:9px}
+    .pip.now{height:15px}
+    .gauge-flag{font-size:15px}
+    /* ボタンが せまいので、パワーアップの書き方と 🔥 を 少し小さく（「ふせいだら」が1行に入るように） */
+    .action-btn.powered .action-note{font-size:13px}
+    .action-btn.powered::after{top:3px;right:3px;font-size:14px}
+    #timer{font-size:24px;min-width:52px}
+    #timer.no-limit{display:none}
   }
 
   /* 端末の「視差効果を減らす」：コールは ふわっと出して消すだけ。すべり・ゆれ・光・紙吹雪は出さない */
@@ -324,6 +417,9 @@
     .stat-line.score.bump .stat-value,.player-info-item.bump{animation:none}
     #bonus-card::before,#bonus-card::after{animation:none}
     .result-row.first::after{display:none}
+    /* もり上がりは 色だけ。ふちの ゆらめき・札の光・ゲージや順位の ぴょんは 止める */
+    #heat-edge::before{animation:none !important}
+    #spurt-badge,.pip.now,.rank-badge.pop{animation:none}
   }
   @keyframes stage-fade{0%{opacity:0}15%{opacity:1}80%{opacity:1}100%{opacity:0}}
   @keyframes stage-fade-in{from{opacity:0}to{opacity:1}}
@@ -332,9 +428,13 @@
 <body>
 <div id="app">
   <div id="header">
-    <h1>⚔️ Grid Battle</h1>
-    <div id="turn-box"><span id="turn-info">ターン 1 / 8</span><span id="spurt-badge" class="hidden">🔥 ラストスパート ⭐2ばい</span></div>
-    <div id="timer">10.0</div>
+    <h1>⚔️<span class="title-word"> Grid Battle</span></h1>
+    <div id="turn-box">
+      <span id="turn-info">ターン 1 / 8</span>
+      <div id="turn-gauge" aria-hidden="true"></div>
+      <span id="spurt-badge" class="hidden">🔥 <span class="badge-long">ラストスパート </span>⭐2ばい</span>
+    </div>
+    <div id="timer" class="no-limit">0.0</div>
   </div>
 
   <div id="main-area">
@@ -400,6 +500,7 @@
     </div>
   </div>
 </div>
+<div id="heat-edge" aria-hidden="true"></div>
 <div id="stage" aria-hidden="true"></div>
 <div id="confetti" aria-hidden="true"></div>
 <div id="notice"></div>
@@ -459,7 +560,16 @@
         <li>🛡️ まもる：たまを ふせぐ（つづけて 2かいまで）</li>
         <li>🔁 はねかえす：たま 2こで、きた たまを うった人に かえす</li>
         <li>あてたら ⭐+1。盤の ⭐ を ひろっても ⭐+1。</li>
-        <li>さいごの 2ターンは ⭐が 2ばい！ おわったら ボーナス⭐の はっぴょうが あるよ。</li>
+        <li>🔥 さいごの 2ターンは ラストスパート！ ひろった ⭐ は 2ばい。わざも パワーアップ：
+          <ul class="rules-power">
+            <li>🔋 ためる：たま +2</li>
+            <li>🔫 うつ：あてたら ⭐3</li>
+            <li>🛡️ まもる：ふせいだら ⭐+1</li>
+            <li>🔁 はねかえす：たま 1こ</li>
+          </ul>
+        </li>
+        <li>🏁 さいごの ターンは みんな だれかと たいけつ！</li>
+        <li>おわったら ボーナス⭐の はっぴょうが あるよ。</li>
       </ul>
     </details>
   </div>

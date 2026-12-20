@@ -14,12 +14,60 @@ class Stage {
 
   // ---------- 決まりごと（DOM を使わない。テストあり） ----------
 
-  // ターンのはじめのコール。さいご > ラストスパート > スタート > ふつう の順に優先する
-  static callFor(currentTurn, maxTurns, spurtTurns) {
-    if (currentTurn === maxTurns - 1) return { kind: 'final', text: 'ファイナル ターン！', sub: 'さいごは かならず たいけつ！' };
-    if (currentTurn === maxTurns - spurtTurns) return { kind: 'spurt', text: '🔥 ラストスパート！', sub: '⭐2ばい' };
+  // ターンのはじめのコール。さいご > ラストスパート > スタート > ふつう の順に優先する。
+  // bonus（SPURT_BONUS）を渡すと、ラストスパートのコールに わざ パワーアップ（powers）をつける
+  static callFor(currentTurn, maxTurns, spurtTurns, bonus = null) {
+    if (currentTurn === maxTurns - 1) return { kind: 'final', text: 'ファイナル ターン！', sub: 'さいごは みんな たいけつ！' };
+    if (currentTurn === maxTurns - spurtTurns) {
+      const c = { kind: 'spurt', text: '🔥 ラストスパート！', sub: '⭐2ばい' };
+      if (bonus) c.powers = Stage.powerUps(bonus);
+      return c;
+    }
     if (currentTurn === 0) return { kind: 'start', text: 'スタート！', sub: 'ターン 1' };
     return { kind: 'round', text: `ターン ${currentTurn + 1}`, sub: '' };
+  }
+
+  // ラストスパートで つよくなる わざ（ボタンの順）。bonus は SPURT_BONUS の形。
+  // note はボタンと「わざ パワーアップ！」のカードに そのまま出す
+  static powerUps(bonus) {
+    return [
+      { type: 'charge', icon: '🔋', name: 'ためる', note: `たま +${bonus.chargeGain}` },
+      { type: 'shoot', icon: '🔫', name: 'うつ', note: `あてたら ⭐${bonus.hitPoints}` },
+      { type: 'guard', icon: '🛡️', name: 'まもる', note: `ふせいだら ⭐+${bonus.guardPoints}` },
+      { type: 'reflect', icon: '🔁', name: 'はねかえす', note: `たま ${bonus.reflectCost}こ` },
+    ];
+  }
+
+  // もり上がりぐあい。heat は 1ターン目 0 → ラストスパート 1（CSS の --heat）。
+  // level は 'calm'（ふつう）・'spurt'（ラストスパート）・'final'（さいごのターン。いちばん あつい）
+  static heatFor(currentTurn, maxTurns, spurtTurns) {
+    const spurtAt = Math.max(0, maxTurns - spurtTurns);
+    if (currentTurn >= maxTurns - 1) return { heat: 1, level: 'final' };
+    if (currentTurn >= spurtAt) return { heat: 1, level: 'spurt' };
+    return { heat: Math.round((currentTurn / spurtAt) * 1000) / 1000, level: 'calm' };
+  }
+
+  // ヘッダーのターンゲージ。1ターン1こ。state は 'done'（おわった）・'now'（いま）・'next'（これから）。
+  // ラストスパートのターンは spurt、その1こ目に 🔥 の旗（flag）、さいごのターンは final
+  static turnGauge(currentTurn, maxTurns, spurtTurns) {
+    const spurtAt = Math.max(0, maxTurns - spurtTurns);
+    return Array.from({ length: maxTurns }, (_, t) => ({
+      turn: t + 1,
+      state: t < currentTurn ? 'done' : t === currentTurn ? 'now' : 'next',
+      spurt: t >= spurtAt,
+      flag: t === spurtAt,
+      final: t === maxTurns - 1,
+      heat: Stage.heatFor(t, maxTurns, spurtTurns).heat,
+    }));
+  }
+
+  // プレイヤー一覧の順位。rankings は getRankings() の形（[{ player, rank }]）。
+  // id → '👑'（1い）・'2い'・'3い'…。みんな同じ ⭐ のあいだは出さない（空の Map）
+  static rankLabels(rankings) {
+    const labels = new Map();
+    if (rankings.every((r) => r.rank === 1)) return labels;
+    for (const { player, rank } of rankings) labels.set(player.id, rank === 1 ? '👑' : `${rank}い`);
+    return labels;
   }
 
   // VS に出す組。人間が入っている組を先に、あとはエンジンの順のまま。max 組まで出して、残りは数だけ
@@ -117,14 +165,47 @@ class Stage {
     return Stage.wait(t.hold);
   }
 
-  // ターンのはじめのコール（callFor の結果を出す）。1ターン目は「よーい…」から「スタート！」
+  // ターンのはじめのコール（callFor の結果を出す）。1ターン目は「よーい…」から「スタート！」。
+  // ラストスパートは、ほのおの帯のあとに「わざ パワーアップ！」のカード
   async turnCall(c) {
-    if (c.kind !== 'start') return this.call(c.kind, c);
     const epoch = this.epoch;
+    if (c.kind === 'spurt' && c.powers) {
+      await this.call('spurt', c);
+      if (epoch !== this.epoch) return undefined;
+      return this.powerUp(c.powers);
+    }
+    if (c.kind !== 'start') return this.call(c.kind, c);
     await this.call('ready', { text: 'よーい…' });
     if (epoch !== this.epoch) return undefined;
     this.later(() => this.burst(innerWidth / 2, innerHeight / 2, 30), 120);
     return this.call('start', c);
+  }
+
+  // 「わざ パワーアップ！」のカード。items は powerUps() の形（アイコン・わざの名前・つよくなったこと）。
+  // カードが ぽんと出て、4つの わざが 順番に ぴょん。hold ミリ秒たったら resolve する
+  powerUp(items) {
+    const t = Stage.TIMES.power;
+    const root = Stage.div('power');
+    root.style.setProperty('--d', `${t.ms}ms`);
+    const card = Stage.div('power-card');
+    card.append(Stage.div('power-head', 'わざ パワーアップ！'));
+    const grid = Stage.div('power-grid');
+    items.forEach((it, i) => {
+      const tile = Stage.div('power-tile');
+      tile.style.setProperty('--i', i);
+      tile.append(Stage.div('power-icon', it.icon), Stage.div('power-name', it.name), Stage.div('power-note', it.note));
+      grid.append(tile);
+    });
+    card.append(grid);
+    root.append(card);
+    this.showFor(root, t.ms);
+    // カードが ひらいたところで、左右のはしから 外へ 紙吹雪（まん中の文字に かぶらないように）
+    this.later(() => {
+      const r = card.getBoundingClientRect();
+      this.burst(r.left, r.top + r.height / 2, 16, 'left');
+      this.burst(r.right, r.top + r.height / 2, 16, 'right');
+    }, 200);
+    return Stage.wait(t.hold);
   }
 
   // 「せーの… ドン！」（行動を同時に見せる直前）
@@ -295,7 +376,8 @@ Stage.TIMES = {
   ready: { ms: 700, hold: 550 },      // よーい…
   start: { ms: 950, hold: 700 },      // スタート！（1ターン目）
   round: { ms: 800, hold: 620 },      // ターン N（帯が出ていくのと同時に駒が動きだす）
-  spurt: { ms: 1500, hold: 1350 },    // 🔥 ラストスパート！
+  spurt: { ms: 1250, hold: 950 },     // 🔥 ラストスパート！（帯が出ていくところで「わざ パワーアップ！」）
+  power: { ms: 1750, hold: 1500 },    // わざ パワーアップ！（ラストスパートの コール全体で 約2.5秒）
   final: { ms: 2100, hold: 1900 },    // ファイナル ターン！
   vs: { ms: 950, hold: 880 },         // VS カットイン（帯が引きはじめたら、盤の上の いなずまへ）
   vsFinal: { ms: 1200, hold: 1120 },  // ファイナル たいけつ！

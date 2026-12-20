@@ -342,3 +342,219 @@ test('playShowdown with no pairs resolves right away', async () => {
   await p;
   assert.ok(typeof GameRenderer.SHOWDOWN_MS === 'number' && GameRenderer.SHOWDOWN_MS >= 800 && GameRenderer.SHOWDOWN_MS <= 1500);
 });
+
+// ==================== 順位・盛り上がる盤・ラストスパートの演出 ====================
+test('heatLevel starts calm, rises every turn before the last spurt and peaks on the final turn', () => {
+  const H = (t, max = 8) => GameRenderer.heatLevel(t, max, 2);
+  assert.equal(H(0), 0);
+  for (let t = 1; t < 8; t++) assert.ok(H(t) > H(t - 1), `turn ${t} is hotter than turn ${t - 1}`);
+  assert.ok(H(5) < GameRenderer.HEAT_SPURT, 'still before the spurt');
+  assert.ok(H(5) >= 0.6, 'just before the spurt is already warm');
+  assert.ok(H(6) >= GameRenderer.HEAT_SPURT && H(6) < 1, 'the spurt');
+  assert.equal(H(7), 1, 'the final turn is the hottest');
+  assert.equal(H(8), 1, 'stays at the peak after the final turn');
+  assert.equal(H(-1), 0);
+  for (let t = 1; t < 15; t++) assert.ok(H(t, 15) > H(t - 1, 15));
+  assert.ok(H(12, 15) < GameRenderer.HEAT_SPURT && H(13, 15) >= GameRenderer.HEAT_SPURT);
+  // 短い試合（全部ラストスパート）や、ターン数がないとき
+  assert.ok(H(0, 2) >= GameRenderer.HEAT_SPURT);
+  assert.equal(H(1, 2), 1);
+  assert.equal(H(0, 1), 1);
+  assert.equal(GameRenderer.heatLevel(3, undefined, 2), 0);
+});
+
+// '#rrggbb' の明るさ（相対輝度）
+const luminance = (hex) => {
+  const n = parseInt(hex.slice(1), 16), ch = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map(v => {
+    const c = v / 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+};
+const rgbOf = (hex) => { const n = parseInt(hex.slice(1), 16); return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 }; };
+
+test('heatColors turns the board from cool to warm while the cells stay dark behind the pieces', () => {
+  const cool = GameRenderer.heatColors(0), warm = GameRenderer.heatColors(GameRenderer.heatLevel(5, 8, 2));
+  for (const c of [cool, warm, GameRenderer.heatColors(1)]) {
+    for (const k of ['bg', 'cellA', 'cellB', 'grid', 'border', 'label', 'glow']) assert.match(c[k], /^#[0-9a-f]{6}$/, k);
+  }
+  assert.ok(rgbOf(cool.cellB).b > rgbOf(cool.cellB).r, 'cool blue at the start');
+  assert.ok(rgbOf(warm.cellB).r > rgbOf(warm.cellB).b, 'warm red before the spurt');
+  let lastRed = -1;
+  for (let h = 0; h <= 1.0001; h += 0.05) {
+    const c = GameRenderer.heatColors(h);
+    for (const k of ['bg', 'cellA', 'cellB']) assert.ok(luminance(c[k]) < 0.03, `${k} at ${h.toFixed(2)} is dark`);
+    assert.ok(rgbOf(c.border).r >= lastRed, `border gets redder at ${h.toFixed(2)}`);
+    lastRed = rgbOf(c.border).r;
+  }
+});
+
+test('boardRanks shares a place on ties and shows nothing while everyone is tied', () => {
+  const ranks = (list) => Object.fromEntries(GameRenderer.boardRanks(list));
+  assert.deepEqual(ranks([['p0', 0], ['p1', 0], ['p2', 0]]), { p0: null, p1: null, p2: null });
+  assert.deepEqual(ranks([['p0', 3], ['p1', 1], ['p2', 3], ['p3', 0]]), { p0: 1, p1: 3, p2: 1, p3: 4 });
+  assert.deepEqual(ranks([['p0', 2], ['p1', 5]]), { p0: 2, p1: 1 });
+  assert.deepEqual(ranks([['p0', 4]]), { p0: null });
+  // ゲームの順位（getRankings）と同じ数え方
+  const g = new E.GameManager();
+  g.setupGame(['A', 'B', 'C', 'D', 'E', 'F'].map(name => ({ name })), 7, { seed: 'rk' });
+  [2, 5, 2, 0, 5, 1].forEach((s, i) => { g.players.get(`p${i}`).score = s; });
+  const mine = GameRenderer.boardRanks([...g.players.values()].map(p => [p.id, p.score]));
+  for (const { player, rank } of g.getRankings()) assert.equal(mine.get(player.id), rank, player.id);
+});
+
+// p0 が右へうち、p1（4マス先）が p1Action をする。turn（0 始まり）のターンとして解決する
+const duelAt = (turn, p1Action = { type: 'charge' }, p1Ammo = 2) => {
+  const g = new E.GameManager();
+  g.setupGame([{ name: 'A' }, { name: 'B' }], 5, { seed: 'hs', maxTurns: 8 });
+  g.currentTurn = turn;
+  g.players.get('p0').pos = { x: 0, y: 2 };
+  g.players.get('p1').pos = { x: 4, y: 2 };
+  g.players.get('p1').ammo = p1Ammo;
+  const result = g.resolveTurn(new Map([['p0', { type: 'shoot', direction: 'right' }], ['p1', p1Action]]));
+  return { g, result };
+};
+const hitAt = (r) => r.resolution.t0 + GameRenderer.LAUNCH_MS + 4 * GameRenderer.STEP_MS;
+
+test('the board keeps this turn\'s stars out of the ranks until the bullet lands', () => {
+  const { g, result } = duelAt(0);
+  assert.equal(g.players.get('p0').score, 1);
+  const r = bareRenderer(g);
+  r.showReveal(result.actions);
+  try {
+    assert.equal(r.shownScores(r.reveal.t0 + 10).get('p0'), 0, 'not during the reveal');
+    assert.equal(r.boardRanksAt(r.reveal.t0 + 10).get('p0'), null);
+  } finally { r.cancel('reveal'); }
+  r.playResolution(result);
+  try {
+    const at = hitAt(r), stop = GameRenderer.HITSTOP_MS.hit;
+    assert.equal(r.shownScores(at + stop - 1).get('p0'), 0, 'not before the explosion');
+    assert.equal(r.shownScores(at + stop + 1).get('p0'), 1, 'counted when +1⭐ appears');
+    assert.equal(r.boardRanksAt(at + stop + 1).get('p0'), 1);
+    assert.equal(r.boardRanksAt(at + stop + 1).get('p1'), 2);
+  } finally { r.cancel('resolution'); }
+  assert.equal(r.shownScores(0).get('p0'), 1, 'real scores once the animation is over');
+});
+
+test('the score is part of the signature, and a rank change pops the badge only for a moment', () => {
+  const g = showdownGame();
+  const r = Object.assign(bareRenderer(g), { starSeen: new Map(), rankSeen: new Map(), focusId: null });
+  const before = r.signature();
+  g.players.get('p1').score = 2;
+  assert.notEqual(r.signature(), before, 'a new score redraws the board');
+  r.trackRanks(1000);
+  r.lastSig = r.signature(); r.wasBusy = false;
+  assert.equal(r.needsFrame(1000), true, 'the new badges pop');
+  assert.equal(r.needsFrame(1000 + GameRenderer.RANK_POP_MS + 1), true, 'one last frame');
+  assert.equal(r.needsFrame(1000 + GameRenderer.RANK_POP_MS + 2), false, 'then it rests');
+  // 順位が変わらなければ、もう一度ぽんとはしない
+  r.trackRanks(5000);
+  assert.equal(r.needsFrame(5001), false);
+  g.players.get('p0').score = 3;
+  r.trackRanks(6000);
+  r.lastSig = r.signature();
+  assert.equal(r.needsFrame(6010), true);
+  // 動きを減らす設定なら、ぽんとしない
+  const q = Object.assign(bareRenderer(showdownGame()), { starSeen: new Map(), rankSeen: new Map(), focusId: null, reduced: true });
+  q.game.players.get('p2').score = 1;
+  q.trackRanks(1000);
+  q.lastSig = q.signature(); q.wasBusy = false;
+  assert.equal(q.needsFrame(1001), false);
+});
+
+test('the hot spurt board does not keep redrawing when nothing moves', () => {
+  const g = showdownGame();
+  g.maxTurns = 8; g.currentTurn = 7;
+  const r = Object.assign(bareRenderer(g), { starSeen: new Map(), rankSeen: new Map(), focusId: null });
+  assert.equal(r.heat(), 1);
+  assert.equal(r.isSpurt(), true);
+  r.lastSig = r.signature(); r.wasBusy = false;
+  assert.equal(r.needsFrame(100), false);
+  g.currentTurn = 6;
+  assert.equal(r.needsFrame(200), true, 'a new heat level redraws once');
+});
+
+test('the board heat and the spurt marks follow the turn being resolved, not the next one', () => {
+  // 7ターン目（0 始まりで 5）はまだラストスパートの前。resolveTurn のあと game は 6 に進んでいる
+  const { g, result } = duelAt(5, { type: 'guard' });
+  assert.equal(g.isLastSpurt(), true);
+  assert.equal(result.spurt, false);
+  const r = Object.assign(bareRenderer(g), { starSeen: new Map(), rankSeen: new Map() });
+  r.showReveal(result.actions);
+  try {
+    assert.equal(r.reveal.spurt, false);
+    assert.equal(r.isSpurt(), false);
+    assert.equal(r.heat(), GameRenderer.heatLevel(5, 8, 2));
+  } finally { r.cancel('reveal'); }
+  r.playResolution(result);
+  try { assert.equal(r.isSpurt(), false); } finally { r.cancel('resolution'); }
+  assert.equal(r.isSpurt(), true, 'the next turn is the spurt');
+  // ラストスパートのターンなら吹き出しにも 🔥
+  const s = duelAt(6, { type: 'guard' });
+  const r2 = bareRenderer(s.g);
+  r2.showReveal(s.result.actions);
+  try { assert.equal(r2.reveal.spurt, true); } finally { r2.cancel('reveal'); }
+  // アプリから spurt を渡すこともできる
+  r2.showReveal(new Map([['p0', { type: 'charge' }]]), 1200, { spurt: true });
+  try { assert.equal(r2.reveal.spurt, true); } finally { r2.cancel('reveal'); }
+});
+
+test('spurt guard: a block flashes a gold shield and shows +1⭐ over the blocker', () => {
+  const { g: g2, result: res2 } = duelAt(6, { type: 'guard' });
+  assert.equal(res2.hits.find(h => h.kind === 'blocked').points, 1);
+  const r2 = bareRenderer(g2);
+  r2.playResolution(res2);
+  try {
+    const at = hitAt(r2) + GameRenderer.HITSTOP_MS.blocked + 200;
+    r2.update(at);
+    const guard = r2.effects.find(e => e.type === 'guard' && e.id === 'p1');
+    assert.ok(guard && guard.gold, 'gold shield');
+    const pts = r2.effects.find(e => e.type === 'points' && e.text === '+1⭐');
+    assert.ok(pts, '+1⭐');
+    assert.deepEqual(pts.pos, g2.players.get('p1').pos);
+  } finally { r2.cancel('resolution'); }
+  // ラストスパートの前は ⭐ なし、ふつうの盾
+  const { g: g3, result: res3 } = duelAt(0, { type: 'guard' });
+  const r3 = bareRenderer(g3);
+  r3.playResolution(res3);
+  try {
+    r3.update(hitAt(r3) + GameRenderer.HITSTOP_MS.blocked + 200);
+    assert.equal(r3.effects.some(e => e.type === 'points'), false);
+    assert.ok(!r3.effects.find(e => e.type === 'guard').gold);
+  } finally { r3.cancel('resolution'); }
+});
+
+test('spurt charge: a double charge with +2, and a bigger +3⭐ for a hit', () => {
+  const { g, result } = duelAt(6, { type: 'charge' }, 0);
+  const r = bareRenderer(g);
+  r.playResolution(result);
+  try {
+    const charge = r.effects.find(e => e.type === 'charge' && e.id === 'p1');
+    assert.equal(charge.power, 2);
+    const plus = r.effects.find(e => e.type === 'points' && e.text === '+2');
+    assert.ok(plus, '+2 over the charger');
+    assert.deepEqual(plus.pos, g.players.get('p1').pos);
+    r.update(hitAt(r) + GameRenderer.HITSTOP_MS.hit + 20);
+    const pts = r.effects.find(e => e.type === 'points' && e.text === '+3⭐');
+    assert.ok(pts && pts.big, 'big +3⭐');
+    assert.equal(r.resolution.spurt, true);
+  } finally { r.cancel('resolution'); }
+  // ふつうのターンは +テキストなし
+  const n = duelAt(0, { type: 'charge' }, 0);
+  const rn = bareRenderer(n.g);
+  rn.playResolution(n.result);
+  try {
+    assert.ok(!rn.effects.find(e => e.type === 'charge').power);
+    assert.equal(rn.effects.some(e => e.type === 'points'), false);
+  } finally { rn.cancel('resolution'); }
+});
+
+test('spurt reflect burns: the reflect effect is fiery', () => {
+  const { g, result } = duelAt(6, { type: 'reflect' });
+  const r = bareRenderer(g);
+  r.playResolution(result);
+  try {
+    r.update(hitAt(r) + GameRenderer.HITSTOP_MS.reflect + 20);
+    const rf = r.effects.find(e => e.type === 'reflect');
+    assert.ok(rf && rf.fire);
+  } finally { r.cancel('resolution'); }
+});

@@ -357,6 +357,23 @@ test('showdown chance falls with the streak: 100, 50, 25, 10, 0 percent', () => 
   assert.equal(showdownRateAfterStreak(5), 0);
 });
 
+// 散らばるようにしても、何も起きなかったターンの次は ほぼ向かい合う。
+// 9×9 で たて・よこ どちらも5マス以上はなれていると、ふつうの移動では1ターンで並べないので 9割を下限にする
+// （近づく をやめる前は 5×5 98%・7×7 92%・9×9 83% だった）
+test('spreading out does not stop showdowns: 2 players still face off after a calm turn', () => {
+  for (const [size, min] of [[5, 0.98], [7, 0.95], [9, 0.9]]) {
+    let showdown = 0;
+    for (let s = 0; s < 300; s++) {
+      const g = new GameManager();
+      g.setupGame(humans(2), size, { seed: `wide${s}`, maxTurns: 8 });
+      g.currentTurn = s % 3; // 3ターン目（はなれる ターン）もふくめて見る
+      g.applyMoves(g.computeAutoMoves());
+      if (anyoneInLine(g)) showdown++;
+    }
+    assert.ok(showdown / 300 >= min, `${size}x${size}: ${showdown}/300`);
+  }
+});
+
 test('applyMoves counts consecutive showdown turns in showdownStreak', () => {
   const g = makeGame([{ pos: { x: 0, y: 0 } }, { pos: { x: 3, y: 0 } }], 5);
   assert.equal(g.showdownStreak, 0);
@@ -425,6 +442,56 @@ test('the final turn faces off even from opposite corners of a 9x9 board, the sa
     return positions(g);
   };
   assert.deepEqual(run(), run());
+});
+
+// さいごのターンは、CPU もふくめて全員が誰かと一直線に並ぶ（2026-12-20 ユーザーの希望「最後に対戦していないプレイヤーがいる」）
+const everyoneInLine = (g) => [...g.players.keys()].every(id => g.getAlignedOpponents(id).length > 0);
+
+test('the final turn lines up every player with someone, CPUs too', () => {
+  for (const n of [2, 3, 4, 5, 6]) for (const size of [5, 6, 7, 9]) for (let s = 0; s < 40; s++) {
+    const defs = Array.from({ length: n }, (_, i) => ({ name: `P${i}`, isCPU: i % 2 === 1 }));
+    const g = new GameManager();
+    g.setupGame(defs, size, { seed: `all${n}_${size}_${s}`, maxTurns: 8 });
+    g.showdownStreak = 4;
+    g.currentTurn = 7;
+    g.applyMoves(g.computeAutoMoves());
+    assert.ok(everyoneInLine(g), `players ${n}, size ${size}, seed ${s}`);
+    assert.ok(onBoardAndApart(g), `players ${n}, size ${size}, seed ${s}`);
+  }
+});
+
+test('the final turn lines everyone up even when they start scattered, the same way every time', () => {
+  const run = () => {
+    const g = makeGame([{ pos: { x: 0, y: 0 } }, { pos: { x: 8, y: 8 } }, { pos: { x: 4, y: 2 } }, { pos: { x: 2, y: 6 } }, { pos: { x: 6, y: 4 } }], 9);
+    g.maxTurns = 8;
+    g.currentTurn = 7;
+    g.applyMoves(g.computeAutoMoves());
+    assert.ok(everyoneInLine(g));
+    assert.ok(onBoardAndApart(g));
+    return positions(g);
+  };
+  assert.deepEqual(run(), run());
+});
+
+// 駒が一か所に固まらない：となりの駒までの距離の平均が、ばらばらに置いたときとほぼ同じかそれ以上
+const nearestMean = (ps) => ps.reduce((sum, p) => sum + Math.min(...ps.filter(q => q !== p).map(q => Math.abs(q.x - p.x) + Math.abs(q.y - p.y))), 0) / ps.length;
+test('pieces spread over the board instead of bunching up', () => {
+  for (const [n, size] of [[2, 5], [3, 6], [4, 6], [6, 7], [2, 9], [4, 9]]) {
+    let moved = 0, random = 0;
+    for (let s = 0; s < 150; s++) {
+      const g = new GameManager();
+      g.setupGame(humans(n), size, { seed: `spread${n}_${size}_${s}`, maxTurns: 8 });
+      for (let t = 0; t < 7; t++) {
+        g.applyMoves(g.computeAutoMoves());
+        g.currentTurn++;
+        moved += nearestMean([...g.players.values()].map(p => p.pos));
+      }
+      const cells = [];
+      for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) cells.push({ x, y });
+      random += 7 * nearestMean(new SeededRandom(`rnd${n}_${size}_${s}`).shuffle(cells).slice(0, n));
+    }
+    assert.ok(moved >= random * 0.95, `${n} players on ${size}x${size}: ${(moved / 1050).toFixed(2)} vs random ${(random / 1050).toFixed(2)}`);
+  }
 });
 
 test('getShowdownPairs lists each facing pair once, in seat order, nearest only', () => {

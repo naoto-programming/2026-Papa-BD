@@ -149,8 +149,9 @@ async function recordStage(page) {
 const stageLog = (page) => page.evaluate(() => window.__stageLog);
 
 // 演出の層の中が どれも押せない（pointer-events: none）か、画面のあちこちを押しても演出に当たらないか
+// （ラストスパートの ほのおの ふち #heat-edge も 演出の層）
 const overlaysBlockNothing = (page) => page.evaluate(() => {
-  const layers = [document.getElementById('stage'), document.getElementById('confetti')];
+  const layers = [document.getElementById('stage'), document.getElementById('confetti'), document.getElementById('heat-edge')];
   const all = layers.flatMap((l) => [l, ...l.querySelectorAll('*')]);
   const catching = all.filter((e) => getComputedStyle(e).pointerEvents !== 'none').map((e) => e.className || e.id);
   const hits = [];
@@ -577,7 +578,8 @@ const scenarios = {
     for (const n of [2, 3, 4]) assert(has(n, 'call-round', `ターン ${n}`), `${n}ターン目のコールが出ない`);
     assert(has(5, 'call-spurt', 'ラストスパート'), '5ターン目に ラストスパート のコールが出ない');
     assert(calls.filter((e) => e.cls.includes('call-spurt')).length === 1, 'ラストスパート のコールが1回ではない');
-    assert(has(6, 'call-final', 'ファイナル ターン') && at(6).some((e) => e.text.includes('かならず たいけつ')), '6ターン目に ファイナル ターン のコールが出ない');
+    assert(at(5).some((e) => e.cls === 'power' && e.text.includes('わざ パワーアップ')), '5ターン目に「わざ パワーアップ！」が出ない');
+    assert(has(6, 'call-final', 'ファイナル ターン') && at(6).some((e) => e.text.includes('みんな たいけつ')), '6ターン目に ファイナル ターン のコールが出ない');
     assert(at(6).some((e) => e.cls === 'vs final' && e.text.includes('ファイナル たいけつ') && e.names.length >= 2), 'さいごのターンに ファイナル たいけつ の VS が出ない');
     const set = calls.find((e) => e.cls.includes('call-gameset'));
     const shown = log.find((e) => e.kind === 'overlay' && e.shown);
@@ -654,8 +656,225 @@ const scenarios = {
     assert(anim.root === 'stage-fade' && anim.text === 'none', `コールが すべったり 落ちたり している: ${JSON.stringify(anim)}`);
     await sleep(400);
     assert(await page.locator('#confetti .cf').count() === 0, '紙吹雪が出ている');
+    // ラストスパートの ふちは 光るだけで ゆらめかない（色は出す）
+    const edge = await page.evaluate(() => {
+      document.body.dataset.heat = 'spurt';
+      const e = document.getElementById('heat-edge');
+      return { anim: getComputedStyle(e, '::before').animationName, glow: getComputedStyle(e).boxShadow };
+    });
+    assert(edge.anim === 'none' && edge.glow !== 'none', `ラストスパートの ふちが ゆらめいている: ${JSON.stringify(edge)}`);
+  },
+
+  // ラストスパートでは 使える わざが パワーアップ（🔥 と つよくなったことを書く）。
+  // はねかえすは スパートの前は たま 1こでは使えず、スパートでは たま 1こで使える
+  async spurtButtonsPowered(page) {
+    await ammoOneEachTurn(page);
+    await setup(page, { names: ['あか', 'あお'], mapSize: 5, maxTurns: 6 });
+    const seen = { before: [], spurt: [] };
+    const start = Date.now();
+    while (Date.now() - start < 150000) {
+      if (await page.locator('#result-overlay').isVisible()) break;
+      if (await coverVisible(page)) { await tapCover(page); continue; }
+      if (await enabledActions(page).count() > 0) {
+        const s = await buttonsNow(page);
+        (s.spurt ? seen.spurt : seen.before).push(s);
+        if (s.spurt && seen.spurt.length === 1 && process.env.SCRATCH) await page.screenshot({ path: `${process.env.SCRATCH}/spurt-buttons.png` });
+        await page.locator('.action-btn[data-action=charge]').click({ timeout: 1000 }).catch(() => {});
+        await sleep(150);
+        continue;
+      }
+      await sleep(100);
+    }
+    assert(seen.before.length > 0, 'スパートの前に 選ぶ画面が出なかった');
+    assert(seen.spurt.length > 0, 'スパートで 選ぶ画面が出なかった');
+    for (const s of seen.before) {
+      const b = s.btns;
+      assert(s.ammo === '●○○', `テストの前提が崩れた: たまが 1こ ではない (${s.ammo})`);
+      assert(Object.values(b).every((x) => !x.powered), `スパートの前なのに 🔥 がついている (ターン ${s.turn})`);
+      assert(b.charge.note === 'たま +1' && b.shoot.note === 'たま 1こ', `スパートの前の書き方がちがう: ${b.charge.note} / ${b.shoot.note}`);
+      assert(!b.reflect.enabled && b.reflect.note === 'たまが たりない', `スパートの前に たま 1こで はねかえす が使える (${b.reflect.note})`);
+    }
+    for (const s of seen.spurt) {
+      const b = s.btns;
+      assert(s.ammo === '●○○', `テストの前提が崩れた: たまが 1こ ではない (${s.ammo})`);
+      const want = { charge: 'たま +2', shoot: 'あてたら ⭐3', guard: 'ふせいだら ⭐+1', reflect: 'たま 1こ' };
+      for (const [action, note] of Object.entries(want)) {
+        assert(b[action].powered && b[action].enabled && b[action].note === note, `スパートの ${action} が パワーアップしていない: ${JSON.stringify(b[action])}`);
+      }
+      assert(b.charge.flame, 'パワーアップした ボタンに 🔥 が出ていない');
+    }
+    console.log(`  (スパートの前 ${seen.before.length}かい・スパート ${seen.spurt.length}かい 選んだ)`);
+  },
+
+  // 画面のまわりが ターンごとに あつくなり（--heat 0 → スパートで 1、さいごは final）、ヘッダーのゲージが 🔥 まで うまる。
+  // ふちの ゆらめきは スパートのあいだだけ（ほかのときは ずっと動くものがない）。新しい試合で もとにもどる
+  async heatBuildsUp(page) {
+    await setup(page, { names: ['', ''], types: ['human', 'cpu'], mapSize: 5, maxTurns: 6 });
+    const byTurn = new Map();
+    const start = Date.now();
+    while (Date.now() - start < 150000) {
+      const s = await heatNow(page);
+      if (!byTurn.has(s.turn)) byTurn.set(s.turn, s);
+      if (await stepResult(page)) break;
+      if (await page.locator('#result-overlay').isVisible()) continue;
+      if (await coverVisible(page)) { await tapCover(page); continue; }
+      if (await enabledActions(page).count() > 0) { await page.locator('.action-btn[data-action=charge]').click({ timeout: 1000 }).catch(() => {}); continue; }
+      await sleep(100);
+    }
+    const t = (n) => byTurn.get(n);
+    for (let n = 1; n <= 6; n++) assert(t(n), `${n}ターン目を 見られなかった`);
+    assert(t(1).heat === 0 && t(1).level === 'calm', `1ターン目が さめていない: ${JSON.stringify(t(1))}`);
+    for (let n = 2; n <= 5; n++) assert(t(n).heat > t(n - 1).heat, `${n}ターン目で あつくならない: ${t(n - 1).heat} → ${t(n).heat}`);
+    assert(t(5).heat === 1 && t(5).level === 'spurt' && t(6).heat === 1 && t(6).level === 'final', `スパートと さいごの あつさがちがう: ${JSON.stringify([t(5), t(6)])}`);
+    assert(t(1).line !== t(5).line, 'ヘッダーの ふちの色が 変わっていない');
+    for (let n = 1; n <= 6; n++) {
+      assert(t(n).pips === 6 && t(n).filled === n, `${n}ターン目の ゲージがちがう (${t(n).filled}/${t(n).pips})`);
+      assert(t(n).lit === (n >= 5), `${n}ターン目の 🔥 の旗がちがう`);
+      assert((t(n).edge !== 'none') === (n >= 5), `${n}ターン目の ふちの ゆらめきがちがう (${t(n).edge})`);
+      if (n < 5) assert(t(n).forever.length === 0, `${n}ターン目に ずっと動くものがある: ${t(n).forever.join(',')}`);
+    }
+    if (process.env.SCRATCH) await page.screenshot({ path: `${process.env.SCRATCH}/heat-result.png` });
+    await sleep(450);
+    await page.locator('#replay-btn').click({ timeout: 2000 });
+    await sleep(300);
+    const again = await heatNow(page);
+    assert(again.turn === 1 && again.heat === 0 && again.level === 'calm' && again.filled === 1 && again.edge === 'none',
+      `新しい試合で もとにもどらない: ${JSON.stringify(again)}`);
+  },
+
+  // ラストスパートの帯のあとに「わざ パワーアップ！」のカード（4つの わざ）。スマホでも はみ出さない
+  async powerUpCardWithSpurtCall(page) {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await recordStage(page);
+    await setup(page, { names: ['', ''], types: ['human', 'cpu'], mapSize: 5, maxTurns: 6 });
+    const start = Date.now();
+    let found = false;
+    while (Date.now() - start < 120000) {
+      if (await page.locator('#stage .power').count()) { found = true; break; }
+      if (await coverVisible(page)) { await tapCover(page); continue; }
+      if (await enabledActions(page).count() > 0) { await page.locator('.action-btn[data-action=charge]').click({ timeout: 1000 }).catch(() => {}); continue; }
+      await sleep(40);
+    }
+    assert(found, '「わざ パワーアップ！」が出ない');
+    await sleep(500); // カードが ひらききるまで
+    const card = await page.evaluate(() => {
+      const c = document.querySelector('#stage .power-card');
+      if (!c) return null;
+      return {
+        head: c.querySelector('.power-head').textContent,
+        w: c.offsetWidth, h: c.offsetHeight, iw: innerWidth, ih: innerHeight,
+        notes: [...c.querySelectorAll('.power-note')].map((e) => e.textContent),
+        fits: [...c.querySelectorAll('.power-note, .power-name, .power-head')].every((e) => e.scrollWidth <= e.clientWidth + 1),
+        noteSize: parseFloat(getComputedStyle(c.querySelector('.power-note')).fontSize),
+      };
+    });
+    if (process.env.SCRATCH) await page.screenshot({ path: `${process.env.SCRATCH}/power-card-phone.png` });
+    assert(card, 'カードが すぐに消えた');
+    assert(card.head.includes('わざ パワーアップ'), `カードの見出しがちがう: ${card.head}`);
+    assert(JSON.stringify(card.notes) === JSON.stringify(['たま +2', 'あてたら ⭐3', 'ふせいだら ⭐+1', 'たま 1こ']), `カードの わざがちがう: ${card.notes.join(' / ')}`);
+    assert(card.w <= card.iw && card.h <= card.ih, `カードが 画面からはみ出す (${card.w}x${card.h})`);
+    assert(card.fits, 'カードの文字が はみ出している');
+    assert(card.noteSize >= 16, `スマホで カードの文字が小さすぎる (${card.noteSize}px)`);
+    const log = await stageLog(page);
+    const spurt = log.find((e) => e.kind === 'stage' && e.cls.includes('call-spurt'));
+    const power = log.find((e) => e.kind === 'stage' && e.cls === 'power');
+    assert(spurt && power && spurt.turn === power.turn && spurt.turn.startsWith('ターン 5'), 'カードが ラストスパートの ターンに出ていない');
+    const hold = await page.evaluate(() => Stage.TIMES.spurt.hold);
+    assert(power.t - spurt.t >= hold - 50 && power.t - spurt.t <= hold + 400, `カードが ラストスパートの帯のあとに出ていない (${Math.round(power.t - spurt.t)}ms)`);
+    const text = await logText(page);
+    assert(text.includes('わざ パワーアップ！') && text.includes('はねかえす たま 1こ'), 'ログに パワーアップが書かれていない');
+  },
+
+  // ⭐ に差がついたら、左の一覧に順位（👑・2い…）。みんな同じ ⭐ のあいだは出さない。
+  // 縦持ちの小さなチップでも 札（チップの左上の シール）は 切れず、名前に かぶらない
+  async rankInPlayerList(page) {
+    await page.setViewportSize({ width: 820, height: 1180 });
+    await setup(page, { names: ['おじいちゃんだよ', 'ママ', 'たろう', 'はなこ'], types: ['human', 'cpu', 'cpu', 'cpu'], maxTurns: 8 });
+    let differed = 0, tied = 0;
+    const start = Date.now();
+    while (Date.now() - start < 150000 && differed < 6) {
+      if (await page.locator('#result-overlay').isVisible()) break;
+      const s = await page.evaluate(() => [...document.querySelectorAll('#players-info .player-info-item')].map((it) => {
+        const b = it.querySelector('.rank-badge');
+        // 札は ぽんと出てくる（はじめは scale(0)）ので、動きの入らない 置き場所（offset）で はかる
+        const ir = it.getBoundingClientRect(), pr = document.getElementById('left-panel').getBoundingClientRect();
+        const nr = it.querySelector('.pname').getBoundingClientRect();
+        const r = b && { left: ir.left + it.clientLeft + b.offsetLeft, top: ir.top + it.clientTop + b.offsetTop };
+        if (r) { r.width = b.offsetWidth; r.right = r.left + r.width; r.bottom = r.top + b.offsetHeight; }
+        return { score: Number(it.querySelector('.stat-line.score .stat-value').textContent), rank: b ? b.dataset.rank : null,
+          lead: it.classList.contains('lead'),
+          inside: !b || (r.width > 0 && r.left >= pr.left + 1 && r.top >= pr.top + 1 && r.right <= pr.right - 1),
+          clear: !b || r.right <= nr.left + 2 || r.bottom <= nr.top + 4 };
+      }));
+      const scores = s.map((x) => x.score);
+      if (scores.every((v) => v === scores[0])) {
+        tied++;
+        assert(s.every((x) => x.rank === null && !x.lead), `みんな同じ ⭐ なのに 順位が出ている: ${JSON.stringify(s)}`);
+      } else {
+        differed++;
+        for (const x of s) {
+          const r = 1 + scores.filter((v) => v > x.score).length;
+          assert(x.rank === (r === 1 ? '👑' : `${r}い`), `順位の札がちがう (⭐${x.score} → ${x.rank}、正しくは ${r}い): ${JSON.stringify(s)}`);
+          assert(x.lead === (r === 1), '1いの チップだけが 金色ではない');
+          assert(x.inside, '順位の札が 一覧の枠で 切れている');
+          assert(x.clear, '順位の札が 名前に かぶっている');
+        }
+        if (differed === 1 && process.env.SCRATCH) await page.screenshot({ path: `${process.env.SCRATCH}/ranks-portrait.png` });
+      }
+      if (await coverVisible(page)) { await tapCover(page); continue; }
+      if (await enabledActions(page).count() > 0) {
+        const shoot = page.locator('.action-btn[data-action=shoot]:not([disabled])');
+        await (await shoot.count() ? shoot : page.locator('.action-btn[data-action=charge]')).click({ timeout: 1000 }).catch(() => {});
+        if (await targetPadShown(page)) { await sleep(450); await page.locator('.target-btn').first().click({ timeout: 1000 }).catch(() => {}); }
+        continue;
+      }
+      await sleep(150);
+    }
+    assert(tied > 0, 'はじめの みんな 0 の ところを 見られなかった');
+    assert(differed > 0, '⭐ に差がつかなかった');
   },
 };
+
+// 人間の たまを 毎ターンの はじめに 1こにする（page.goto より前に呼ぶ）
+async function ammoOneEachTurn(page) {
+  await page.addInitScript(() => {
+    document.addEventListener('DOMContentLoaded', () => {
+      const orig = GameManager.prototype.applyMoves;
+      GameManager.prototype.applyMoves = function (...args) {
+        for (const p of this.players.values()) if (!p.isCPU) p.ammo = 1;
+        return orig.apply(this, args);
+      };
+    });
+  });
+}
+
+// いまの 行動ボタンの ようす（書いてあること・🔥・押せるか）
+const buttonsNow = (page) => page.evaluate(() => ({
+  turn: document.getElementById('turn-info').textContent,
+  spurt: !document.getElementById('spurt-badge').classList.contains('hidden'),
+  ammo: document.getElementById('ammo-display').textContent,
+  btns: Object.fromEntries([...document.querySelectorAll('.action-btn')].map((b) => [b.dataset.action, {
+    note: b.querySelector('.action-note').textContent, powered: b.classList.contains('powered'), enabled: !b.disabled,
+    flame: getComputedStyle(b, '::after').content.includes('🔥'),
+  }])),
+}));
+
+// いまの あつさ（--heat・data-heat・ヘッダーのふちの色・ゲージ・ふちの ゆらめき・ずっと動いているアニメーション）
+const heatNow = (page) => page.evaluate(() => {
+  const b = document.body;
+  return {
+    turn: Number(document.getElementById('turn-info').textContent.match(/ターン (\d+)/)[1]),
+    heat: Number(b.style.getPropertyValue('--heat')),
+    level: b.dataset.heat,
+    line: getComputedStyle(document.getElementById('header')).borderBottomColor,
+    pips: document.querySelectorAll('#turn-gauge .pip').length,
+    filled: document.querySelectorAll('#turn-gauge .pip.done, #turn-gauge .pip.now').length,
+    lit: !!document.querySelector('#turn-gauge .gauge-flag.lit'),
+    edge: getComputedStyle(document.getElementById('heat-edge'), '::before').animationName,
+    forever: document.getAnimations().filter((a) => a.effect && a.effect.getTiming().iterations === Infinity)
+      .map((a) => `${a.animationName || '?'}@${a.effect.target?.id || a.effect.target?.className || '?'}`),
+  };
+});
 
 // ==================== 実行 ====================
 const only = process.argv[2];

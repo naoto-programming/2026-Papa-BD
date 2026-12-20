@@ -37,6 +37,7 @@ class GameApp {
     this.noticeTimer = null;
     this.stage = new Stage(document.getElementById('stage'), document.getElementById('confetti'));
     this.shownScores = new Map(); // 左の一覧に出している ⭐（変わった人のチップを ぽよんと させるため）
+    this.shownRanks = new Map();  // 左の一覧に出している順位（変わった札を ぽんと させるため）
     this.historyTrap = false;
     this.bonusStep = null;
     this.finalShownAt = 0;      // 順位が出た時刻（「けっかを 見る」の2度押し対策）
@@ -55,6 +56,8 @@ class GameApp {
     document.getElementById('replay-btn').addEventListener('click', () => { if (finalReady()) this.startGame(this.lastSetup); });
     document.getElementById('back-to-setup-btn').addEventListener('click', () => {
       if (!finalReady()) return;
+      this.stage.clear(); // 結果画面の紙吹雪を 設定画面に のこさない
+      this.showHeat(null);
       document.getElementById('result-overlay').classList.add('hidden');
       document.getElementById('setup-overlay').classList.remove('hidden');
     });
@@ -163,11 +166,14 @@ class GameApp {
     document.getElementById('log-panel').replaceChildren();
     document.getElementById('spurt-badge').classList.add('hidden');
     document.getElementById('cover').classList.add('hidden');
+    this.showHeat(0); // 前の試合の あつさを さます
     this.clearChooser();
+    this.resetActionButtons();
     this.renderer.focusId = null;
     this.renderer.resize();
     this.setActionsEnabled(false);
     this.shownScores = new Map();
+    this.shownRanks = new Map();
     this.updatePlayerInfo();
     this.inGame = true;
     if (!this.historyTrap) {
@@ -197,11 +203,15 @@ class GameApp {
     this.turnNumber = n;
     document.getElementById('turn-info').textContent = `ターン ${n} / ${g.maxTurns}`;
     document.getElementById('spurt-badge').classList.toggle('hidden', !g.isLastSpurt());
+    this.showHeat(g.currentTurn);
     this.log(`--- ターン ${n} ---`, 'system');
-    // ターンのはじめのコール（1ターン目は「よーい… スタート！」、ラストスパート、さいごのターン）
-    const call = Stage.callFor(g.currentTurn, g.maxTurns, LAST_SPURT_TURNS);
-    if (call.kind === 'spurt') this.log('🔥 ラストスパート！ ⭐2ばい', 'system');
-    if (call.kind === 'final') this.log('🏁 ファイナル ターン！ さいごは かならず たいけつ！', 'system');
+    // ターンのはじめのコール（1ターン目は「よーい… スタート！」、ラストスパート（わざ パワーアップつき）、さいごのターン）
+    const call = Stage.callFor(g.currentTurn, g.maxTurns, LAST_SPURT_TURNS, SPURT_BONUS);
+    if (call.kind === 'spurt') {
+      this.log('🔥 ラストスパート！ ⭐2ばい', 'system');
+      this.log(`🔥 わざ パワーアップ！ ${call.powers.map((u) => `${u.name} ${u.note}`).join('・')}`, 'system');
+    }
+    if (call.kind === 'final') this.log('🏁 ファイナル ターン！ さいごは みんな たいけつ！', 'system');
     await this.stage.turnCall(call);
     if (!alive()) return;
 
@@ -338,13 +348,20 @@ class GameApp {
     this.renderer.focusId = id;
     this.setPhase(`${p.name} が えらんでいます`, color);
     this.showChooser(p);
+    // ラストスパートは 使える わざが パワーアップ（🔥 と つよくなったことを書く）。使えないわざは 理由のまま
+    const spurt = g.isLastSpurt();
+    const boosted = new Map(Stage.powerUps(SPURT_BONUS).map((u) => [u.type, u.note]));
     document.querySelectorAll('.action-btn').forEach((btn) => {
       const type = btn.dataset.action;
       const { ok, reason } = g.canUse(id, type);
+      const full = type === 'charge' && p.ammo >= MAX_AMMO;
+      const powered = ok && spurt && !full;
       btn.dataset.usable = ok ? '1' : '0';
       btn.classList.toggle('unusable', !ok);
+      btn.classList.toggle('powered', powered);
       let note = ok ? ACTION_NOTES[type] : REASON_NOTES[reason];
-      if (ok && type === 'charge' && p.ammo >= MAX_AMMO) note = 'もう いっぱい';
+      if (powered) note = boosted.get(type);
+      if (ok && full) note = 'もう いっぱい';
       btn.querySelector('.action-note').textContent = note;
     });
     this.hideTargetPad();
@@ -417,6 +434,15 @@ class GameApp {
     if (!enabled) this.hideTargetPad();
   }
 
+  // 行動ボタンを ふつうの書き方に戻す（前の試合の ラストスパートの 🔥 や理由を残さない）
+  resetActionButtons() {
+    document.querySelectorAll('.action-btn').forEach((btn) => {
+      delete btn.dataset.usable;
+      btn.classList.remove('unusable', 'powered');
+      btn.querySelector('.action-note').textContent = ACTION_NOTES[btn.dataset.action];
+    });
+  }
+
   showChooser(p) {
     const nameEl = document.getElementById('chooser-name');
     nameEl.textContent = p.name;
@@ -468,6 +494,29 @@ class GameApp {
     document.getElementById('phase-display-large').style.borderColor = color;
   }
 
+  // もり上がり：ラストスパートに向けて 画面のまわりが ターンごとに あつくなる（CSS の --heat と data-heat）。
+  // ヘッダーのターンゲージも ここで描く。turn は いまのターン（0から）。null なら試合の外（さめた色・ゲージなし）
+  showHeat(turn) {
+    const body = document.body;
+    const gauge = document.getElementById('turn-gauge');
+    if (turn === null) {
+      body.style.setProperty('--heat', '0');
+      body.dataset.heat = 'calm';
+      gauge.replaceChildren();
+      return;
+    }
+    const { heat, level } = Stage.heatFor(turn, this.game.maxTurns, LAST_SPURT_TURNS);
+    body.style.setProperty('--heat', String(heat));
+    body.dataset.heat = level;
+    const pips = Stage.turnGauge(turn, this.game.maxTurns, LAST_SPURT_TURNS);
+    const lit = pips.some((p) => p.spurt && p.state !== 'next'); // ラストスパートに入ったら 🔥 の旗が ともる
+    gauge.replaceChildren(...pips.flatMap((p) => {
+      const pip = el('i', ['pip', p.state, p.spurt ? 'spurt' : '', p.final ? 'final' : ''].filter(Boolean).join(' '));
+      pip.style.setProperty('--h', String(p.heat));
+      return p.flag ? [el('b', lit ? 'gauge-flag lit' : 'gauge-flag', '🔥'), pip] : [pip];
+    }));
+  }
+
   showNotice(text) {
     const notice = document.getElementById('notice');
     notice.textContent = text;
@@ -479,14 +528,23 @@ class GameApp {
   updatePlayerInfo() {
     const panel = document.getElementById('players-info');
     panel.replaceChildren();
+    // 順位の札（👑・2い・3い…）。みんな同じ ⭐ のあいだは出さない。並びは席の順のまま
+    const ranks = Stage.rankLabels(this.game.getRankings());
+    const rankClass = { '👑': 'first', '2い': 'r2', '3い': 'r3' };
     for (const [id, p] of this.game.players) {
       // ⭐ が変わった人のチップは ぽよんと させる
       const bumped = this.shownScores.has(id) && this.shownScores.get(id) !== p.score;
-      const item = el('div', bumped ? 'player-info-item bump' : 'player-info-item');
+      const rank = ranks.get(id);
+      const item = el('div', ['player-info-item', bumped ? 'bump' : '', rank === '👑' ? 'lead' : ''].filter(Boolean).join(' '));
       const nameRow = el('div', 'player-info-name');
       const dot = el('div', 'player-info-color');
       dot.style.background = playerColor(id);
-      nameRow.append(dot, el('span', '', p.name + (p.isCPU ? ' 🤖' : '')));
+      nameRow.append(dot, el('span', 'pname', p.name + (p.isCPU ? ' 🤖' : '')));
+      if (rank) {
+        const badge = el('span', ['rank-badge', rankClass[rank] || '', this.shownRanks.get(id) !== rank ? 'pop' : ''].filter(Boolean).join(' '), rank);
+        badge.dataset.rank = rank;
+        nameRow.append(badge);
+      }
       const stats = el('div', 'player-info-stats');
       for (const [cls, icon, word, value] of [['score', '⭐', '', String(p.score)], ['ammo', '', 'たま', ammoText(p.ammo)]]) {
         const line = el('div', `stat-line ${cls}${bumped && cls === 'score' ? ' bump' : ''}`);
@@ -500,6 +558,7 @@ class GameApp {
       panel.append(item);
     }
     this.shownScores = new Map([...this.game.players].map(([id, p]) => [id, p.score]));
+    this.shownRanks = ranks;
   }
 
   actionName(action) {
@@ -511,12 +570,20 @@ class GameApp {
   logResult(result) {
     const name = (id) => this.game.players.get(id).name;
     for (const h of result.hits) {
-      if (h.kind === 'blocked') this.log(`🛡️ ${name(h.targetId)} が ${name(h.shooterId)} の たまを ふせいだ！`, 'block');
+      // ラストスパートは ふせいだ人にも ⭐（h.points）
+      if (h.kind === 'blocked') this.log(`🛡️ ${name(h.targetId)} が ${name(h.shooterId)} の たまを ふせいだ！${h.points ? ` ⭐+${h.points}` : ''}`, 'block');
       else if (h.kind === 'reflect') this.log(`🔁 ${name(h.targetId)} が ${name(h.shooterId)} の たまを はねかえした！`, 'reflect');
       else if (h.byReflection) this.log(`💥 ${name(h.shooterId)} が はねかえした たまが ${name(h.targetId)} に あたった！ ⭐+${h.points}`, 'hit');
       else this.log(`💥 ${name(h.shooterId)} の たまが ${name(h.targetId)} に あたった！ ⭐+${h.points}`, 'hit');
     }
     for (let i = 0; i < result.clashes.length; i++) this.log('💥 たまどうしが ぶつかって きえた！', 'system');
+    // ラストスパートの ためるは たま +2（3こまでなので、+1 しか ふえなかった人は書かない）
+    if (result.spurt) {
+      for (const id of result.charges) {
+        const gain = result.ammoChanges.get(id) || 0;
+        if (gain >= SPURT_BONUS.chargeGain) this.log(`🔋 ${name(id)} は たま +${gain}！ 🔥パワーアップ`, 'charge');
+      }
+    }
   }
 
   // 試合終了: ボーナス⭐を配り、1つずつ発表してから順位を出す
@@ -525,6 +592,7 @@ class GameApp {
     this.renderer.focusId = null;
     this.clearChooser();
     document.getElementById('spurt-badge').classList.add('hidden');
+    document.body.dataset.heat = 'calm'; // 試合が終わったら ふちの ゆらめきを止める（色は あついまま）
     this.setPhase('しあい しゅうりょう！', '#ff4757');
     const awards = this.game.applyBonusAwards();
     const name = (id) => this.game.players.get(id).name;
