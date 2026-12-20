@@ -25,6 +25,8 @@ class GameRenderer {
     // 時間で消えるエフェクト（{ type, t0, dur, ... }）とパーティクル
     this.effects = [];
     this.particles = [];
+    // 端末の「視差効果を減らす」設定なら、盤のゆれと光は出さない
+    this.reduced = GameRenderer.prefersReducedMotion();
     this.resize();
   }
 
@@ -58,13 +60,60 @@ class GameRenderer {
   }
 
   signature() {
-    const parts = [this.cellSize, this.viewSize, this.dpr, this.game.mapSize];
+    const parts = [this.cellSize, this.viewSize, this.dpr, this.game.mapSize, this.isSpurt()];
     for (const p of this.game.players.values()) parts.push(`${p.id}:${p.pos.x},${p.pos.y}:${p.ammo}:${p.name}`);
     for (const st of this.game.stars || []) parts.push(`*${st.x},${st.y}`);
     return parts.join('|');
   }
 
   static pointsText(n) { return '+' + n + '⭐'; }
+
+  isSpurt() { return typeof this.game.isLastSpurt === 'function' && this.game.isLastSpurt(); }
+
+  // 盤のゆれ（ピクセル）。shake エフェクト（{ t0, dur, mag }）を足し、終わりに向けて弱める。
+  // 動きを減らす設定（reduced）なら揺らさない。
+  static shakeOffset(effects, now, reduced) {
+    if (reduced) return { x: 0, y: 0 };
+    let x = 0, y = 0, lim = 0;
+    for (const e of effects) {
+      if (e.type !== 'shake' || now < e.t0 || now >= e.t0 + e.dur) continue;
+      const t = (now - e.t0) / e.dur;
+      const amp = e.mag * (1 - t) * (1 - t);
+      x += Math.sin(now * 0.09 + e.t0) * amp;
+      y += Math.cos(now * 0.11 + e.t0 * 1.3) * amp;
+      lim = Math.max(lim, e.mag);
+    }
+    const clamp = v => Math.max(-lim, Math.min(lim, v));
+    return { x: clamp(x), y: clamp(y) };
+  }
+
+  // 前に盤を光らせてから FLASH_GAP_MS たっていれば、また光らせてよい（チカチカさせない）
+  static flashAllowed(effects, now) {
+    return !effects.some(e => e.type === 'flash' && now - e.t0 < GameRenderer.FLASH_GAP_MS);
+  }
+
+  // 跳ねる高さの割合（t=0 と 1 で地面、t=0.5 でいちばん上）
+  static hopLift(t) {
+    const u = Math.min(1, Math.max(0, t));
+    return 4 * u * (1 - u);
+  }
+
+  // 少し行き過ぎて戻る動き（0→1）
+  static easeOutBack(t) {
+    const c1 = 1.70158, c3 = c1 + 1, u = Math.min(1, Math.max(0, t));
+    return 1 + c3 * Math.pow(u - 1, 3) + c1 * Math.pow(u - 1, 2);
+  }
+
+  static prefersReducedMotion() {
+    return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  }
+
+  // '#rrggbb' を 'rgba(r,g,b,a)' に
+  static rgba(hex, a) {
+    const n = parseInt(String(hex).slice(1), 16);
+    return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+  }
 
   // slot（'move' | 'reveal' | 'resolution' | 'pickup'）に state を置き、ms 後に外して resolve する
   runTimed(slot, state, ms) {
@@ -87,10 +136,16 @@ class GameRenderer {
     s.resolve();
   }
 
-  // 駒はすでに新しい pos にいる。prev から pos へ ms かけて動かす。
-  playMove(prev, moves, ms = 400) {
-    const state = { prev: new Map(), moves: new Map(moves || []), t0: performance.now(), ms: Math.max(1, ms) };
+  // 駒はすでに新しい pos にいる。prev から pos へ ms かけて、ぴょんと跳ねて動かす。着地で土ぼこり。
+  playMove(prev, moves, ms = GameRenderer.MOVE_MS) {
+    const t0 = performance.now();
+    const state = { prev: new Map(), moves: new Map(moves || []), t0, ms: Math.max(1, ms) };
     for (const [id, p] of (prev || [])) state.prev.set(id, { x: p.x, y: p.y });
+    for (const [id, a] of state.prev) {
+      const player = this.game.players.get(id);
+      if (!player || (a.x === player.pos.x && a.y === player.pos.y)) continue;
+      this.addParticles(player.pos, 'rgba(200,200,220,0.7)', 8, t0 + ms * 0.92, { spread: 0.45, size: 2.5, dur: 450, dust: true });
+    }
     return this.runTimed('move', state, ms);
   }
 
@@ -106,14 +161,17 @@ class GameRenderer {
     const t0 = performance.now();
     for (const k of list) {
       this.effects.push({ type: 'points', pos: { x: k.pos.x, y: k.pos.y }, text: GameRenderer.pointsText(k.points), t0, dur: GameRenderer.FX.points });
-      this.addParticles(k.pos, '#feca57', 12, t0);
+      this.effects.push({ type: 'ring', pos: { x: k.pos.x, y: k.pos.y }, rgb: [254, 202, 87], t0, dur: GameRenderer.FX.ring });
+      this.addParticles(k.pos, '#feca57', 22, t0, { spread: 1.1, streak: true });
+      this.addParticles(k.pos, '#fff3c4', 8, t0, { spread: 0.6 });
     }
     return this.runTimed('pickup', { t0 }, list.length ? ms : 0);
   }
 
-  // 弾を全部同じ速さ（1マス STEP_MS）で進め、step に達した命中・相殺の演出を1回ずつ出す
+  // うつ人が LAUNCH_MS ねらってから、弾を全部同じ速さ（1マス STEP_MS）で進め、
+  // step に達した命中・相殺の演出を1回ずつ出す
   playResolution(result) {
-    const STEP = GameRenderer.STEP_MS;
+    const STEP = GameRenderer.STEP_MS, LAUNCH = GameRenderer.LAUNCH_MS;
     const t0 = performance.now();
     this.effects = [];
     this.particles = [];
@@ -137,18 +195,34 @@ class GameRenderer {
         if (dir) { points.push({ x: last.x + dir.x * 0.8, y: last.y + dir.y * 0.8 }); times.push(realEnd + 0.8); }
       }
       const rh = hits.find(h => h.kind === 'reflect' && h.bulletId === tr.bulletId);
-      trails.push({ points, times, realEnd, reflectAt: rh ? rh.step : (tr.isReflected ? 0 : Infinity) });
+      trails.push({ points, times, realEnd, reflectAt: rh ? rh.step : (tr.isReflected ? 0 : Infinity), color: this.colorOf(tr.firedBy || tr.ownerId) });
+    }
+    // うつ人（ねらいの矢印と、弾が出る瞬間の光）
+    const shooters = [];
+    for (const [id, a] of (result.actions || [])) {
+      if (!a || a.type !== 'shoot' || !DIR_VEC[a.direction]) continue;
+      const player = this.game.players.get(id);
+      if (!player) continue;
+      shooters.push({ id, dir: DIR_VEC[a.direction], color: this.colorOf(id) });
+      this.effects.push({ type: 'muzzle', id, dir: DIR_VEC[a.direction], color: this.colorOf(id), t0: t0 + LAUNCH, dur: GameRenderer.FX.muzzle });
+      const tip = { x: player.pos.x + DIR_VEC[a.direction].x * 0.35, y: player.pos.y + DIR_VEC[a.direction].y * 0.35 };
+      this.addParticles(tip, this.colorOf(id), 10, t0 + LAUNCH, { spread: 0.55, streak: true, dur: 450 });
     }
     const events = [];
-    for (const h of hits) events.push({ time: h.step * STEP, hit: h });
-    for (const c of clashes) events.push({ time: (this.isHalf(c) ? c.step - 0.5 : c.step) * STEP, clash: c });
+    for (const h of hits) events.push({ time: LAUNCH + h.step * STEP, hit: h });
+    for (const c of clashes) events.push({ time: LAUNCH + (this.isHalf(c) ? c.step - 0.5 : c.step) * STEP, clash: c });
     events.sort((a, b) => a.time - b.time);
-    for (const id of result.charges || []) this.effects.push({ type: 'charge', id, t0, dur: GameRenderer.FX.charge });
+    for (const id of result.charges || []) {
+      this.effects.push({ type: 'charge', id, t0, dur: GameRenderer.FX.charge });
+      const player = this.game.players.get(id);
+      if (player) this.addParticles(player.pos, '#48dbfb', 10, t0, { spread: 0.7, inward: true, dur: 600 });
+    }
     const state = {
-      t0, trails, events, next: 0, textOffsets: new Map(),
+      t0, launch: LAUNCH, trails, events, next: 0, textOffsets: new Map(), shooters,
       guards: [...(result.guards || [])], reflects: [...(result.reflects || [])],
     };
-    return this.runTimed('resolution', state, (maxLen - 1) * STEP + GameRenderer.RESOLUTION_TAIL_MS);
+    const shots = trails.length > 0 ? LAUNCH : 0;
+    return this.runTimed('resolution', state, shots + (maxLen - 1) * STEP + GameRenderer.RESOLUTION_TAIL_MS);
   }
 
   isHalf(p) { return !Number.isInteger(p.x) || !Number.isInteger(p.y); }
@@ -194,14 +268,26 @@ class GameRenderer {
 
   prog(e, now) { return Math.min(1, Math.max(0, (now - e.t0) / e.dur)); }
 
-  // 移動アニメーション中は prev から pos へ補間した位置
+  // 移動アニメーション中は prev から pos へ補間した位置。lift は跳ねている高さ（マス）。
+  // 当てられた駒は少しの間 横にぶるぶる揺れる。
   piecePos(player, now) {
+    let x = player.pos.x, y = player.pos.y, lift = 0;
     const m = this.move;
-    if (!m || !m.prev.has(player.id)) return player.pos;
-    const t = Math.min(1, Math.max(0, (now - m.t0) / m.ms));
-    const e = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
-    const a = m.prev.get(player.id), b = player.pos;
-    return { x: a.x + (b.x - a.x) * e, y: a.y + (b.y - a.y) * e };
+    if (m && m.prev.has(player.id)) {
+      const t = Math.min(1, Math.max(0, (now - m.t0) / m.ms));
+      const e = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+      const a = m.prev.get(player.id), b = player.pos;
+      x = a.x + (b.x - a.x) * e; y = a.y + (b.y - a.y) * e;
+      if (a.x !== b.x || a.y !== b.y) lift = GameRenderer.HOP * GameRenderer.hopLift(t);
+    }
+    if (!this.reduced) {
+      for (const d of this.effects) {
+        if (d.type !== 'damage' || d.id !== player.id || now < d.t0) continue;
+        const t = this.prog(d, now);
+        x += Math.sin(t * Math.PI * 8) * (1 - t) * 0.12;
+      }
+    }
+    return { x, y, lift };
   }
 
   // ---------- 毎フレーム ----------
@@ -218,11 +304,16 @@ class GameRenderer {
   }
 
   fireEvent(r, ev, t0) {
-    const FX = GameRenderer.FX;
+    const FX = GameRenderer.FX, cs = this.cellSize;
     if (ev.clash) {
       const pos = { x: ev.clash.x, y: ev.clash.y };
       this.pushText(r, pos, t0, 'ドカン！', [254, 202, 87], 'clash');
-      this.addParticles(pos, '#feca57', 12, t0);
+      this.effects.push({ type: 'boom', pos, t0, dur: FX.boom });
+      this.effects.push({ type: 'ring', pos, rgb: [254, 202, 87], t0, dur: FX.ring });
+      this.addParticles(pos, '#feca57', 24, t0, { spread: 1.2, streak: true });
+      this.addParticles(pos, '#ff6b35', 10, t0, { spread: 0.8 });
+      this.shake(t0, cs * 0.07, FX.shake * 0.7);
+      this.flash(t0, [254, 202, 87], 0.18);
       return;
     }
     const h = ev.hit;
@@ -231,16 +322,28 @@ class GameRenderer {
     const pos = { x: target.pos.x, y: target.pos.y };
     if (h.kind === 'blocked') {
       this.effects.push({ type: 'guard', id: h.targetId, t0, dur: FX.guard });
+      this.effects.push({ type: 'ring', pos, rgb: [46, 213, 115], t0, dur: FX.ring });
       this.pushText(r, pos, t0, 'ガード！', [46, 213, 115], 'guard');
-      this.addParticles(pos, '#2ed573', 10, t0);
+      this.addParticles(pos, '#2ed573', 16, t0, { spread: 1, streak: true });
+      this.addParticles(pos, '#ffffff', 6, t0, { spread: 0.7 });
+      this.shake(t0, cs * 0.035, FX.shake * 0.6);
     } else if (h.kind === 'reflect') {
       this.effects.push({ type: 'reflect', id: h.targetId, t0, dur: FX.reflect });
+      this.effects.push({ type: 'ring', pos, rgb: [255, 165, 2], t0, dur: FX.ring });
       this.pushText(r, pos, t0, 'はねかえし！', [255, 165, 2], 'reflect');
-      this.addParticles(pos, '#ffa502', 10, t0);
+      this.addParticles(pos, '#ffa502', 18, t0, { spread: 1.1, streak: true });
+      this.addParticles(pos, '#ffffff', 6, t0, { spread: 0.7 });
+      this.shake(t0, cs * 0.05, FX.shake * 0.7);
+      this.flash(t0, [255, 165, 2], 0.14);
     } else {
       this.effects.push({ type: 'damage', id: h.targetId, t0, dur: FX.damage });
+      this.effects.push({ type: 'ring', pos, rgb: [255, 71, 87], t0, dur: FX.ring });
       this.pushText(r, pos, t0, 'ヒット！', [255, 71, 87], 'hit');
-      this.addParticles(pos, '#ff4757', 14, t0);
+      this.addParticles(pos, '#ff4757', 26, t0, { spread: 1.4, streak: true });
+      this.addParticles(pos, '#ffffff', 10, t0, { spread: 0.9 });
+      this.addParticles(pos, '#ffa502', 8, t0, { spread: 1 });
+      this.shake(t0, cs * 0.12, FX.shake);
+      this.flash(t0, [255, 71, 87], 0.26);
       // 当てた人（はね返した弾ならはね返した人）の上に「+N⭐」
       const scorer = this.game.players.get(h.shooterId);
       if (scorer) this.effects.push({ type: 'points', pos: { x: scorer.pos.x, y: scorer.pos.y }, text: GameRenderer.pointsText(h.points || 1), t0, dur: GameRenderer.FX.points });
@@ -257,10 +360,30 @@ class GameRenderer {
     this.effects.push({ type: 'hit', style, pos, t0, dur: GameRenderer.FX.hit, text, rgb, offset });
   }
 
-  addParticles(pos, color, count, t0) {
+  // 盤を揺らす（mag ピクセル、dur ミリ秒）
+  shake(t0, mag, dur) {
+    if (!this.reduced) this.effects.push({ type: 'shake', t0, dur, mag });
+  }
+
+  // 盤全体を一瞬（FX.flash）だけ光らせる。前の光から FLASH_GAP_MS たっていないときは光らせない。
+  // 光り終わっても FLASH_GAP_MS までは effects に残し、次の光を止める目印にする
+  flash(t0, rgb, alpha) {
+    if (this.reduced || !GameRenderer.flashAllowed(this.effects, t0)) return;
+    this.effects.push({ type: 'flash', t0, dur: GameRenderer.FLASH_GAP_MS, show: GameRenderer.FX.flash, rgb, alpha });
+  }
+
+  // 飛び散る粒。opts: spread（マス）、size、dur、streak（線で描く）、inward（外から集まる）、dust（足もとから横に広がる土ぼこり）
+  addParticles(pos, color, count, t0, opts = {}) {
+    const spread = opts.spread || 0.8;
     for (let i = 0; i < count; i++) {
-      const angle = (Math.PI * 2 / count) * i + Math.random() * 0.8;
-      this.particles.push({ pos: { x: pos.x, y: pos.y }, vx: Math.cos(angle), vy: Math.sin(angle), color, size: 3 + Math.random() * 4, t0, dur: GameRenderer.FX.particle });
+      let angle = (Math.PI * 2 / count) * i + Math.random() * 0.8;
+      if (opts.dust) angle = -Math.PI * (0.05 + 0.9 * i / Math.max(1, count - 1));
+      const speed = spread * (0.6 + Math.random() * 0.6);
+      this.particles.push({
+        pos: { x: pos.x, y: pos.y + (opts.dust ? 0.3 : 0) }, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed * (opts.dust ? 0.35 : 1),
+        color, size: (opts.size || 3) + Math.random() * (opts.size || 3), t0, dur: opts.dur || GameRenderer.FX.particle,
+        streak: !!opts.streak, inward: !!opts.inward,
+      });
     }
   }
 
@@ -272,6 +395,9 @@ class GameRenderer {
     ctx.globalAlpha = 1;
     ctx.clearRect(0, 0, size, size);
     ctx.fillStyle = '#07070a'; ctx.fillRect(0, 0, size, size);
+    const sh = GameRenderer.shakeOffset(this.effects, now, this.reduced);
+    ctx.save();
+    ctx.translate(sh.x, sh.y);
     for (let y = 0; y < ms; y++) {
       for (let x = 0; x < ms; x++) {
         const px = pad + x * cs, py = pad + y * cs;
@@ -280,7 +406,15 @@ class GameRenderer {
         ctx.strokeStyle = '#1a1a28'; ctx.lineWidth = 1; ctx.strokeRect(px, py, cs, cs);
       }
     }
-    ctx.strokeStyle = '#2a2a3a'; ctx.lineWidth = 3; ctx.strokeRect(pad, pad, ms * cs, ms * cs);
+    if (this.isSpurt()) {
+      // ラストスパート中は盤のふちが燃える色に光る
+      ctx.save();
+      ctx.strokeStyle = '#ff6b35'; ctx.lineWidth = 4; ctx.shadowColor = '#ff4500'; ctx.shadowBlur = 18;
+      ctx.strokeRect(pad, pad, ms * cs, ms * cs);
+      ctx.restore();
+    } else {
+      ctx.strokeStyle = '#2a2a3a'; ctx.lineWidth = 3; ctx.strokeRect(pad, pad, ms * cs, ms * cs);
+    }
     ctx.fillStyle = '#3a3a4a'; ctx.font = `${Math.max(8, cs * 0.18)}px monospace`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     for (let i = 0; i < ms; i++) { ctx.fillText(i.toString(), pad + i * cs + cs / 2, pad - 5); ctx.fillText(i.toString(), pad - 5, pad + i * cs + cs / 2); }
 
@@ -288,15 +422,19 @@ class GameRenderer {
     this.drawMoveArrows(ctx, now);
     this.drawBullets(ctx, now);
     this.drawAuras(ctx, now);
-    this.drawParticles(ctx, now);
     this.drawGuardEffects(ctx, now);
     this.drawReflectEffects(ctx, now);
     for (const player of this.game.players.values()) this.drawPlayer(ctx, player, now);
+    this.drawMuzzle(ctx, now);
     this.drawChargeEffects(ctx, now);
     this.drawDamageEffects(ctx, now);
+    this.drawRings(ctx, now);
+    this.drawParticles(ctx, now);
     this.drawHitEffects(ctx, now);
     this.drawPointEffects(ctx, now);
     this.drawRevealBubbles(ctx, now);
+    ctx.restore();
+    this.drawFlash(ctx, now);
     this.lastSig = this.signature();
   }
 
@@ -338,24 +476,32 @@ class GameRenderer {
       const t = this.prog(e, now);
       const c = this.toCenter(e.pos);
       const alpha = t < 0.7 ? 1 : 1 - (t - 0.7) / 0.3;
-      const fs = Math.max(13, Math.round(cs * 0.36));
+      const pop = t < 0.15 ? Math.max(0.01, GameRenderer.easeOutBack(t / 0.15)) : 1;
+      const fs = Math.max(16, Math.round(cs * 0.5));
       ctx.save();
-      ctx.font = `bold ${fs}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.font = `900 ${fs}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       const tw = ctx.measureText(e.text).width;
       const x = Math.min(Math.max(c.x, tw / 2 + 2), size - tw / 2 - 2);
-      const y = Math.max(c.y - cs * 0.45 - t * cs * 0.8, fs * 0.6);
+      const y = Math.max(c.y - cs * 0.5 - t * cs * 0.7, fs * 0.6);
       ctx.globalAlpha = alpha;
-      ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(0,0,0,0.75)'; ctx.strokeText(e.text, x, y);
-      ctx.fillStyle = '#feca57'; ctx.fillText(e.text, x, y);
+      ctx.translate(x, y); ctx.scale(pop, pop);
+      ctx.lineJoin = 'round'; ctx.lineWidth = Math.max(4, fs * 0.2); ctx.strokeStyle = 'rgba(0,0,0,0.85)'; ctx.strokeText(e.text, 0, 0);
+      ctx.shadowColor = 'rgba(254,202,87,0.9)'; ctx.shadowBlur = 14;
+      ctx.fillStyle = '#feca57'; ctx.fillText(e.text, 0, 0);
       ctx.restore();
     }
   }
 
   drawPlayer(ctx, player, now) {
-    const c = this.toCenter(this.piecePos(player, now)), cx = c.x, cy = c.y, cs = this.cellSize;
+    const pp = this.piecePos(player, now), cs = this.cellSize;
+    const ground = this.toCenter(pp), lift = (pp.lift || 0) * cs;
+    const cx = ground.x, cy = ground.y - lift;
     const radius = cs * 0.3, color = this.colorOf(player.id);
     const isFocus = this.focusId !== null && player.id === this.focusId;
-    ctx.fillStyle = 'rgba(0,0,0,0.5)'; ctx.beginPath(); ctx.arc(cx + 2, cy + 4, radius, 0, Math.PI * 2); ctx.fill();
+    // 影は地面に残し、跳ねている間は小さく薄くする
+    const shrink = 1 - 0.35 * (lift / (cs * GameRenderer.HOP || 1));
+    ctx.fillStyle = `rgba(0,0,0,${0.5 * shrink})`;
+    ctx.beginPath(); ctx.ellipse(ground.x + 2, ground.y + 4, radius * shrink, radius * shrink * (lift > 0 ? 0.6 : 1), 0, 0, Math.PI * 2); ctx.fill();
     if (isFocus) {
       const gr = radius + 8 + Math.sin(now / 200) * 4;
       ctx.strokeStyle = 'rgba(255,71,87,0.6)'; ctx.lineWidth = 3;
@@ -453,11 +599,14 @@ class GameRenderer {
     return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f, seg: i };
   }
 
+  // 弾は うった人の色（はね返った後はオレンジ）。頭のうしろに尾を引く
   drawBullets(ctx, now) {
     const r = this.resolution;
     if (!r) return;
     const cs = this.cellSize, pad = this.padding;
-    const s = Math.max(0, (now - r.t0) / GameRenderer.STEP_MS);
+    const elapsed = now - r.t0;
+    if (elapsed < r.launch) { this.drawAim(ctx, r, elapsed / r.launch, now); return; }
+    const s = (elapsed - r.launch) / GameRenderer.STEP_MS;
     const px = p => pad + p.x * cs + cs / 2, py = p => pad + p.y * cs + cs / 2;
     ctx.save();
     ctx.lineCap = 'round'; ctx.lineJoin = 'round';
@@ -465,23 +614,121 @@ class GameRenderer {
       if (tr.points.length < 2) continue;
       const fade = s <= tr.realEnd ? 1 : 1 - (s - tr.realEnd) * GameRenderer.STEP_MS / GameRenderer.BULLET_FADE_MS;
       if (fade <= 0) continue;
-      const head = this.trailPoint(tr, Math.min(s, tr.times[tr.times.length - 1]));
-      ctx.globalAlpha = fade;
-      ctx.lineWidth = 5;
-      // 軌跡: 反射した後の区間はオレンジ
+      const at = Math.min(s, tr.times[tr.times.length - 1]);
+      const head = this.trailPoint(tr, at);
+      // 軌跡の線
+      ctx.globalAlpha = fade * 0.5;
+      ctx.lineWidth = Math.max(4, cs * 0.07);
       for (let i = 0; i <= head.seg; i++) {
         const a = tr.points[i], b = i === head.seg ? head : tr.points[i + 1];
-        ctx.strokeStyle = i >= tr.reflectAt ? 'rgba(255,166,87,0.6)' : 'rgba(255,71,87,0.6)';
+        ctx.strokeStyle = i >= tr.reflectAt ? '#ffa657' : tr.color;
         ctx.beginPath(); ctx.moveTo(px(a), py(a)); ctx.lineTo(px(b), py(b)); ctx.stroke();
       }
-      const color = s >= tr.reflectAt ? '#ffa657' : '#ff4757';
+      const color = s >= tr.reflectAt ? '#ffa657' : tr.color;
+      // 尾（うしろほど小さく薄い）
+      ctx.fillStyle = color;
+      for (let k = 7; k >= 1; k--) {
+        const back = at - k * 0.08;
+        if (back < 0) continue;
+        const p = this.trailPoint(tr, back);
+        ctx.globalAlpha = fade * (1 - k / 8) * 0.8;
+        ctx.beginPath(); ctx.arc(px(p), py(p), cs * 0.17 * (1 - k / 9), 0, Math.PI * 2); ctx.fill();
+      }
+      // 頭
       const bx = px(head), by = py(head);
-      ctx.fillStyle = color; ctx.shadowColor = color; ctx.shadowBlur = 12;
-      ctx.beginPath(); ctx.arc(bx, by, cs * 0.15, 0, Math.PI * 2); ctx.fill();
+      ctx.globalAlpha = fade;
+      ctx.shadowColor = color; ctx.shadowBlur = 24;
+      ctx.beginPath(); ctx.arc(bx, by, cs * 0.2, 0, Math.PI * 2); ctx.fill();
       ctx.shadowBlur = 0;
-      ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(bx, by, cs * 0.08, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(bx, by, cs * 0.1, 0, Math.PI * 2); ctx.fill();
     }
     ctx.restore();
+  }
+
+  // 弾が出る前: うつ人のまわりに光がたまり、ねらう方向に点線の矢印がのびる（e: 0→1）
+  drawAim(ctx, r, e, now) {
+    const cs = this.cellSize;
+    for (const sh of r.shooters) {
+      const player = this.game.players.get(sh.id);
+      if (!player) continue;
+      const c = this.toCenter(this.piecePos(player, now));
+      const pulse = 0.6 + 0.4 * Math.sin(now / 45);
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, e * 1.5) * pulse;
+      ctx.strokeStyle = sh.color; ctx.fillStyle = sh.color;
+      ctx.shadowColor = sh.color; ctx.shadowBlur = 18;
+      ctx.lineWidth = Math.max(2, cs * 0.05);
+      ctx.beginPath(); ctx.arc(c.x, c.y, cs * (0.52 - 0.14 * e), 0, Math.PI * 2); ctx.stroke();
+      const len = cs * (0.45 + 0.6 * e);
+      const x0 = c.x + sh.dir.x * cs * 0.35, y0 = c.y + sh.dir.y * cs * 0.35;
+      const x1 = c.x + sh.dir.x * len, y1 = c.y + sh.dir.y * len;
+      ctx.setLineDash([cs * 0.08, cs * 0.06]); ctx.lineDashOffset = -now / 20;
+      ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+      ctx.setLineDash([]);
+      const ah = cs * 0.13, nx = -sh.dir.y, ny = sh.dir.x;
+      ctx.beginPath();
+      ctx.moveTo(x1 + sh.dir.x * ah, y1 + sh.dir.y * ah);
+      ctx.lineTo(x1 + nx * ah * 0.8, y1 + ny * ah * 0.8);
+      ctx.lineTo(x1 - nx * ah * 0.8, y1 - ny * ah * 0.8);
+      ctx.closePath(); ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  // 弾が出る瞬間の光
+  drawMuzzle(ctx, now) {
+    const cs = this.cellSize;
+    for (const e of this.effects) {
+      if (e.type !== 'muzzle' || now < e.t0) continue;
+      const player = this.game.players.get(e.id);
+      if (!player) continue;
+      const t = this.prog(e, now), a = 1 - t;
+      const c = this.toCenter(this.piecePos(player, now));
+      const x = c.x + e.dir.x * cs * 0.38, y = c.y + e.dir.y * cs * 0.38;
+      const rad = cs * (0.14 + 0.3 * t);
+      ctx.save();
+      ctx.globalAlpha = a;
+      ctx.fillStyle = '#fff'; ctx.shadowColor = e.color; ctx.shadowBlur = 26;
+      ctx.beginPath(); ctx.arc(x, y, rad * (1 - t * 0.5), 0, Math.PI * 2); ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.strokeStyle = e.color; ctx.lineWidth = Math.max(2, cs * 0.07 * a);
+      ctx.beginPath(); ctx.arc(x, y, rad * 1.6, 0, Math.PI * 2); ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // 広がる輪（ring）と、ドカン！の火の玉（boom）
+  drawRings(ctx, now) {
+    const cs = this.cellSize;
+    for (const e of this.effects) {
+      if ((e.type !== 'ring' && e.type !== 'boom') || now < e.t0) continue;
+      const t = this.prog(e, now), c = this.toCenter(e.pos);
+      if (e.type === 'ring') {
+        const [r, g, b] = e.rgb, ease = 1 - Math.pow(1 - t, 3);
+        ctx.strokeStyle = `rgba(${r},${g},${b},${(1 - t) * 0.9})`;
+        ctx.lineWidth = Math.max(1, cs * 0.12 * (1 - t));
+        ctx.beginPath(); ctx.arc(c.x, c.y, cs * (0.25 + 1.1 * ease), 0, Math.PI * 2); ctx.stroke();
+      } else {
+        const rad = cs * (0.2 + 0.6 * Math.min(1, t * 3));
+        const a = t < 0.3 ? 1 : 1 - (t - 0.3) / 0.7;
+        const gr = ctx.createRadialGradient(c.x, c.y, 0, c.x, c.y, rad);
+        gr.addColorStop(0, `rgba(255,255,230,${a})`);
+        gr.addColorStop(0.35, `rgba(254,202,87,${a * 0.9})`);
+        gr.addColorStop(0.7, `rgba(255,107,53,${a * 0.6})`);
+        gr.addColorStop(1, 'rgba(255,71,87,0)');
+        ctx.fillStyle = gr; ctx.beginPath(); ctx.arc(c.x, c.y, rad, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+  }
+
+  // 盤全体が一瞬光る（ゆれの外側に描く）
+  drawFlash(ctx, now) {
+    for (const e of this.effects) {
+      if (e.type !== 'flash' || now < e.t0 || now >= e.t0 + e.show) continue;
+      const t = (now - e.t0) / e.show, [r, g, b] = e.rgb;
+      ctx.fillStyle = `rgba(${r},${g},${b},${e.alpha * (1 - t)})`;
+      ctx.fillRect(0, 0, this.viewSize, this.viewSize);
+    }
   }
 
   // 解決中、ガード・リフレクトした人に薄い盾を出しておく（何に弾かれたか分かるように）
@@ -512,16 +759,29 @@ class GameRenderer {
     }
   }
 
+  // 粒は最初に速く飛び、だんだん止まる。streak は線、inward は外から中へ集まる
   drawParticles(ctx, now) {
-    const spread = Math.max(35, this.cellSize * 0.5);
+    const cs = this.cellSize;
+    ctx.save();
+    ctx.lineCap = 'round';
     for (const p of this.particles) {
-      const life = 1 - this.prog(p, now);
+      if (now < p.t0) continue;
+      const t = this.prog(p, now), life = 1 - t;
       if (life <= 0) continue;
       const c = this.toCenter(p.pos);
-      ctx.globalAlpha = life; ctx.fillStyle = p.color;
-      ctx.beginPath(); ctx.arc(c.x + p.vx * (1 - life) * spread, c.y + p.vy * (1 - life) * spread, p.size * life, 0, Math.PI * 2); ctx.fill();
+      const d = p.inward ? 1 - t : 1 - (1 - t) * (1 - t);
+      const x = c.x + p.vx * d * cs, y = c.y + p.vy * d * cs;
+      ctx.globalAlpha = p.inward ? Math.sin(t * Math.PI) : life;
+      if (p.streak) {
+        const n = Math.hypot(p.vx, p.vy) || 1, len = cs * 0.2 * life + 2;
+        ctx.strokeStyle = p.color; ctx.lineWidth = Math.max(1.5, p.size * 0.6 * life + 1);
+        ctx.beginPath(); ctx.moveTo(x - p.vx / n * len, y - p.vy / n * len); ctx.lineTo(x, y); ctx.stroke();
+      } else {
+        ctx.fillStyle = p.color;
+        ctx.beginPath(); ctx.arc(x, y, Math.max(0.5, p.size * (p.inward ? 0.7 : life)), 0, Math.PI * 2); ctx.fill();
+      }
     }
-    ctx.globalAlpha = 1;
+    ctx.restore();
   }
 
   drawGuardEffects(ctx, now) {
@@ -532,15 +792,19 @@ class GameRenderer {
       const progress = this.prog(e, now);
       const c = this.toCenter(this.piecePos(player, now));
       const alpha = 1 - progress;
-      ctx.strokeStyle = `rgba(46,213,115,${alpha})`; ctx.lineWidth = 3; ctx.beginPath();
+      const grow = progress < 0.2 ? GameRenderer.easeOutBack(progress / 0.2) : 1;
+      ctx.save();
+      ctx.shadowColor = '#2ed573'; ctx.shadowBlur = 20;
+      ctx.strokeStyle = `rgba(46,213,115,${alpha})`; ctx.lineWidth = Math.max(3, cs * 0.08 * alpha + 2); ctx.beginPath();
       for (let i = 0; i < 6; i++) {
-        const angle = (Math.PI * 2 / 6) * i - Math.PI / 2 + progress * Math.PI;
-        const r = cs * 0.45 + progress * cs * 0.15;
+        const angle = (Math.PI * 2 / 6) * i - Math.PI / 2 + progress * Math.PI * 0.5;
+        const r = cs * 0.5 * grow + progress * cs * 0.12;
         const x = c.x + Math.cos(angle) * r, y = c.y + Math.sin(angle) * r;
         if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
       }
       ctx.closePath(); ctx.stroke();
-      ctx.fillStyle = `rgba(46,213,115,${0.15 * alpha})`; ctx.fill();
+      ctx.fillStyle = `rgba(46,213,115,${0.3 * alpha})`; ctx.fill();
+      ctx.restore();
     }
   }
 
@@ -553,7 +817,8 @@ class GameRenderer {
       const c = this.toCenter(this.piecePos(player, now));
       const alpha = 1 - progress;
       ctx.save(); ctx.translate(c.x, c.y); ctx.rotate(-progress * Math.PI * 6);
-      ctx.strokeStyle = `rgba(255,165,2,${alpha})`; ctx.lineWidth = 2.5;
+      ctx.strokeStyle = `rgba(255,165,2,${alpha})`; ctx.lineWidth = Math.max(3, cs * 0.06);
+      ctx.shadowColor = '#ffa502'; ctx.shadowBlur = 16;
       for (let i = 0; i < 8; i++) {
         ctx.save(); ctx.rotate((Math.PI * 2 / 8) * i);
         ctx.beginPath(); ctx.moveTo(0, -cs * 0.35); ctx.lineTo(0, -cs * 0.55);
@@ -561,8 +826,8 @@ class GameRenderer {
         ctx.stroke(); ctx.restore();
       }
       ctx.restore();
-      ctx.strokeStyle = `rgba(255,165,2,${0.4 * alpha})`; ctx.lineWidth = 2;
-      ctx.beginPath(); ctx.arc(c.x, c.y, cs * 0.55 + progress * cs * 0.2, 0, Math.PI * 2); ctx.stroke();
+      ctx.strokeStyle = `rgba(255,165,2,${0.6 * alpha})`; ctx.lineWidth = Math.max(2, cs * 0.05);
+      ctx.beginPath(); ctx.arc(c.x, c.y, cs * 0.55 + progress * cs * 0.3, 0, Math.PI * 2); ctx.stroke();
     }
   }
 
@@ -579,9 +844,10 @@ class GameRenderer {
       ctx.translate(c.x, c.y);
       ctx.scale(scale, scale);
       ctx.rotate(progress * Math.PI * 2);
-      // 稲妻のようなエフェクト
-      ctx.strokeStyle = `rgba(46,213,115,${alpha * 0.8})`;
-      ctx.lineWidth = 2 + progress * 2;
+      // 稲妻のようなエフェクト（たまの ● と同じ水色）
+      ctx.strokeStyle = `rgba(72,219,251,${alpha})`;
+      ctx.shadowColor = '#48dbfb'; ctx.shadowBlur = 14;
+      ctx.lineWidth = Math.max(3, cs * 0.05) + progress * 2;
       ctx.lineCap = 'round';
       for (let i = 0; i < 4; i++) {
         ctx.beginPath();
@@ -595,8 +861,8 @@ class GameRenderer {
       }
       ctx.restore();
       // 中央の光る円
-      ctx.fillStyle = `rgba(46,213,115,${alpha * 0.3})`;
-      ctx.beginPath(); ctx.arc(c.x, c.y, cs * 0.2 * scale, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = `rgba(72,219,251,${alpha * 0.35})`;
+      ctx.beginPath(); ctx.arc(c.x, c.y, cs * 0.3 * scale, 0, Math.PI * 2); ctx.fill();
     }
   }
 
@@ -607,11 +873,16 @@ class GameRenderer {
       const player = this.game.players.get(e.id); if (!player) continue;
       const life = 1 - this.prog(e, now);
       const c = this.toCenter(this.piecePos(player, now));
-      const flash = Math.sin(life * Math.PI * 4) * 0.5 + 0.5;
-      ctx.fillStyle = `rgba(255,71,87,${life * flash * 0.8})`;
-      ctx.beginPath(); ctx.arc(c.x, c.y, cs * 0.35, 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = `rgba(255,255,255,${life * flash * 0.6})`; ctx.lineWidth = 4;
-      ctx.beginPath(); ctx.arc(c.x, c.y, cs * 0.35, 0, Math.PI * 2); ctx.stroke();
+      const flash = Math.sin(life * Math.PI * 6) * 0.5 + 0.5;
+      // 当たった瞬間は駒が白く光り、そのあと赤く点滅する
+      if (life > 0.8) {
+        ctx.fillStyle = `rgba(255,255,255,${(life - 0.8) * 5 * 0.9})`;
+        ctx.beginPath(); ctx.arc(c.x, c.y, cs * 0.36, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.fillStyle = `rgba(255,71,87,${life * flash * 0.85})`;
+      ctx.beginPath(); ctx.arc(c.x, c.y, cs * 0.36, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = `rgba(255,255,255,${life * flash * 0.8})`; ctx.lineWidth = Math.max(4, cs * 0.06);
+      ctx.beginPath(); ctx.arc(c.x, c.y, cs * 0.36, 0, Math.PI * 2); ctx.stroke();
     }
   }
 
@@ -658,20 +929,26 @@ class GameRenderer {
         ctx.fillStyle = `rgba(${cr},${cg},${cb},${life * 0.6})`;
         ctx.beginPath(); ctx.arc(c.x, c.y, cs * 0.18 * scale, 0, Math.PI * 2); ctx.fill();
       }
-      // 文字（ヒット！ / ガード！ / はねかえし！ / ドカン！）。盤面の外にはみ出さないようにする
-      const fontSize = Math.max(14, cs * (h.text.length > 4 ? 0.34 : 0.45) * Math.min(scale, 1.3));
-      ctx.font = `bold ${fontSize}px sans-serif`;
+      // 文字（ヒット！ / ガード！ / はねかえし！ / ドカン！）。ぽんと大きく出て、少し浮かんで消える。
+      // 黒い縁取りで、どんな背景の上でも読める。盤面の外にはみ出さないようにする
+      const t = 1 - life;
+      const pop = t < 0.18 ? Math.max(0.01, GameRenderer.easeOutBack(t / 0.18)) : 1;
+      const fontSize = Math.max(18, cs * (h.text.length > 4 ? 0.42 : 0.56));
+      ctx.font = `900 ${fontSize}px sans-serif`;
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       const tw = ctx.measureText(h.text).width;
-      const floatDistance = cs * 1.5 * (1 - life);
-      const textX = Math.min(Math.max(c.x + h.offset.x * cs, tw / 2 + 2), size - tw / 2 - 2);
-      const textY = Math.max(c.y - floatDistance + h.offset.y * cs, fontSize * 0.6);
-      ctx.fillStyle = `rgba(${cr},${cg},${cb},${life * 0.3})`;
-      ctx.beginPath(); ctx.arc(textX, textY, fontSize * 0.8, 0, Math.PI * 2); ctx.fill();
+      const alpha = t < 0.75 ? 1 : 1 - (t - 0.75) / 0.25;
+      const textX = Math.min(Math.max(c.x + h.offset.x * cs, tw / 2 + 4), size - tw / 2 - 4);
+      const textY = Math.max(c.y - cs * 0.55 - cs * 0.45 * t + h.offset.y * cs, fontSize * 0.7);
       ctx.save();
-      ctx.fillStyle = `rgba(255,255,255,${life})`;
-      ctx.shadowColor = `rgb(${cr},${cg},${cb})`; ctx.shadowBlur = 30;
-      ctx.fillText(h.text, textX, textY);
+      ctx.globalAlpha = alpha;
+      ctx.translate(textX, textY); ctx.rotate(h.style === 'hit' ? -0.08 : 0); ctx.scale(pop, pop);
+      ctx.lineJoin = 'round'; ctx.lineWidth = Math.max(4, fontSize * 0.22); ctx.strokeStyle = 'rgba(0,0,0,0.9)';
+      ctx.strokeText(h.text, 0, 0);
+      const grad = ctx.createLinearGradient(0, -fontSize / 2, 0, fontSize / 2);
+      grad.addColorStop(0, '#ffffff'); grad.addColorStop(0.55, `rgb(${cr},${cg},${cb})`);
+      ctx.fillStyle = grad; ctx.shadowColor = `rgb(${cr},${cg},${cb})`; ctx.shadowBlur = 20;
+      ctx.fillText(h.text, 0, 0);
       ctx.restore();
     }
   }
@@ -684,7 +961,7 @@ class GameRenderer {
     const t = Math.min(1, Math.max(0, (now - rv.t0) / 260));
     const c1 = 1.70158, c3 = c1 + 1;
     const pop = Math.max(0.01, 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2)); // easeOutBack
-    const fs = Math.max(12, Math.round(cs * 0.34));
+    const fs = Math.max(14, Math.round(cs * 0.4));
     const emojiFont = `${fs}px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif`;
     const arrowFont = `bold ${fs}px sans-serif`;
     for (const [id, action] of rv.actions) {
@@ -743,10 +1020,17 @@ class GameRenderer {
   }
 }
 
-GameRenderer.STEP_MS = 120;            // 弾が1マス進む時間
-GameRenderer.RESOLUTION_TAIL_MS = 700; // 最後のステップから resolve までの時間
-GameRenderer.BULLET_FADE_MS = 200;     // 弾が止まってから消えるまでの時間
-GameRenderer.FX = { particle: 650, guard: 500, reflect: 500, charge: 500, damage: 400, hit: 680, points: 1100 };
+GameRenderer.STEP_MS = 190;             // 弾が1マス進む時間（目で追えるよう、ゆっくりめ）
+GameRenderer.LAUNCH_MS = 300;           // うつ人が ねらってから 弾が出るまでの時間
+GameRenderer.RESOLUTION_TAIL_MS = 1000; // 最後のステップから resolve までの時間（文字を読めるように）
+GameRenderer.BULLET_FADE_MS = 250;      // 弾が止まってから消えるまでの時間
+GameRenderer.MOVE_MS = 600;             // 駒が ぴょんと動く時間
+GameRenderer.HOP = 0.28;                // ぴょんと跳ねる高さ（マス）
+GameRenderer.FLASH_GAP_MS = 350;        // 盤を光らせる間隔の最小値（1秒に3回より多く光らせない）
+GameRenderer.FX = {
+  particle: 800, guard: 750, reflect: 750, charge: 800, damage: 700, hit: 1100, points: 1300,
+  shake: 380, flash: 170, ring: 600, boom: 650, muzzle: 380,
+};
 GameRenderer.STAR_POP_MS = 300;        // 新しい ⭐ が出てくる時間
 GameRenderer.ACTION_ICONS = { charge: '🔋', shoot: '🔫', guard: '🛡️', reflect: '🔁' };
 GameRenderer.DIR_ARROWS = { up: '↑', down: '↓', left: '←', right: '→' };

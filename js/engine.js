@@ -1,13 +1,18 @@
 const PLAYER_COLORS = ['#ff4757','#2ed573','#ffa502','#70a1ff','#ff6b81','#1dd1a1','#feca57','#54a0ff','#ff9ff3','#48dbfb'];
 const DIRECTIONS = ['up','down','left','right'];
 const DIR_VEC = {up:{x:0,y:-1},down:{x:0,y:1},left:{x:-1,y:0},right:{x:1,y:0}};
-// 数字は「たま」だけ。ためる +1（上限 MAX_AMMO）、うつ 1こ、まもる 0こ（2ターン続けては使えない）、はねかえす 2こ
+// 数字は「たま」だけ。ためる +1（上限 MAX_AMMO）、うつ 1こ、まもる 0こ（続けて使えるのは MAX_GUARD_STREAK ターンまで）、はねかえす 2こ
 const MAX_AMMO = 3;
 const START_AMMO = 1;
 const ACTION_COSTS = { charge: 0, shoot: 1, guard: 0, reflect: 2 };
 // 最後のこのターン数は、手に入る ⭐ が2倍（ラストスパート）
 const LAST_SPURT_TURNS = 2;
-// 何も起きなかったターンの次に、移動を選び直して「人間の誰かが一直線に並ぶ」ようにする回数の上限
+// まもるを続けて使える最大ターン数（3ターン目は使えない）
+const MAX_GUARD_STREAK = 2;
+// 次のターンが向かい合い（人間の誰かが一直線に並ぶ）になる確率。添字は「向かい合いが何ターン続いたか」
+// 0=はじめ・何も起きなかった直後は必ず、1回目の後 50%、2回目の後 25%、3回目の後 10%、4回続いたら 0%（範囲外も 0%）
+const SHOWDOWN_CHANCE = [1, 0.5, 0.25, 0.1, 0];
+// 向かい合う／向かい合わない移動になるまで、移動を選び直す回数の上限
 const SHOWDOWN_TRIES = 12;
 // ボーナス⭐発表の賞（同点は全員、数が0の賞は出さない）
 const BONUS_AWARDS = [
@@ -117,7 +122,7 @@ class TurnResolver {
       if (a?.type !== 'shoot') continue;
       p.ammo -= ACTION_COSTS.shoot; p.shotCount++;
       this.addChange(result.ammoChanges, id, -ACTION_COSTS.shoot);
-      bullets.push({ bulletId: `${id}_t${turn}`, ownerId: id, pos: { ...p.pos }, prev: null, direction: a.direction, isReflected: false, path: [{ ...p.pos }] });
+      bullets.push({ bulletId: `${id}_t${turn}`, ownerId: id, firedBy: id, pos: { ...p.pos }, prev: null, direction: a.direction, isReflected: false, path: [{ ...p.pos }] });
     }
     return bullets;
   }
@@ -126,7 +131,8 @@ class TurnResolver {
   resolveBulletMovement(bullets, actions, result) {
     const same = (a, b) => a.x === b.x && a.y === b.y;
     const playerAt = (pos) => { for (const p of this.players.values()) if (same(p.pos, pos)) return p; return null; };
-    const finish = (b, end) => result.bulletTrails.push({ bulletId: b.bulletId, ownerId: b.ownerId, path: b.path, isReflected: b.isReflected, end });
+    // ownerId ははね返した人に変わる。firedBy は最初にうった人のまま（弾の色に使う）
+    const finish = (b, end) => result.bulletTrails.push({ bulletId: b.bulletId, ownerId: b.ownerId, firedBy: b.firedBy, path: b.path, isReflected: b.isReflected, end });
     let active = [...bullets];
     let step = 0;
     while (active.length > 0) {
@@ -244,9 +250,10 @@ class GameManager {
       const id = `p${i}`;
       this.players.set(id, {
         id, name: def.name, isCPU: !!def.isCPU, pos: shuffled[i], ammo: START_AMMO, score: 0, isAlive: true,
-        hitCount: 0, shotCount: 0, landedCount: 0, blockCount: 0, pickupCount: 0, guardedLastTurn: false,
+        hitCount: 0, shotCount: 0, landedCount: 0, blockCount: 0, pickupCount: 0, guardStreak: 0,
       });
     });
+    this.showdownStreak = 0;
     this.stars = [];
     this.placeStars(new SeededRandom(this.seed + '_stars'));
   }
@@ -313,18 +320,20 @@ class GameManager {
   }
   // 移動を1回だけ適用する。実際に動いた人の移動先を返す。
   applyMoves(moves) {
-    return new TurnResolver(this.players, this.mapSize).resolveAutoMoves(moves);
+    const moved = new TurnResolver(this.players, this.mapSize).resolveAutoMoves(moves);
+    this.showdownStreak = this.humansInLine() ? this.showdownStreak + 1 : 0;
+    return moved;
   }
   // 人数に合わせた盤の大きさ（開始画面の「おまかせ」）
   static mapSizeFor(playerCount) {
     return playerCount <= 2 ? 5 : playerCount <= 4 ? 6 : 7;
   }
-  // その行動を今使えるか。使えないときは理由（'ammo' たまが足りない / 'tired' まもるを続けて使う）
+  // その行動を今使えるか。使えないときは理由（'ammo' たまが足りない / 'tired' まもるを MAX_GUARD_STREAK ターン続けて使った）
   canUse(playerId, type) {
     const p = this.players.get(playerId);
     if (!p || !(type in ACTION_COSTS)) return { ok: false, reason: null };
     if (p.ammo < ACTION_COSTS[type]) return { ok: false, reason: 'ammo' };
-    if (type === 'guard' && p.guardedLastTurn) return { ok: false, reason: 'tired' };
+    if (type === 'guard' && p.guardStreak >= MAX_GUARD_STREAK) return { ok: false, reason: 'tired' };
     return { ok: true, reason: null };
   }
   // ラストスパート（最後の LAST_SPURT_TURNS ターン）は ⭐ が2倍
@@ -341,7 +350,7 @@ class GameManager {
     const normalized = new Map();
     for (const id of this.players.keys()) normalized.set(id, this.normalizeAction(id, actions.get(id)));
     const result = new TurnResolver(this.players, this.mapSize, this.pointMultiplier()).resolve(this.currentTurn, normalized);
-    for (const [id, p] of this.players) p.guardedLastTurn = normalized.get(id).type === 'guard';
+    for (const [id, p] of this.players) p.guardStreak = normalized.get(id).type === 'guard' ? p.guardStreak + 1 : 0;
     this.currentTurn++;
     this.turnResults.push(result);
     return result;
@@ -384,28 +393,35 @@ class GameManager {
   }
 
   // 全員分の移動を決める。
-  // いま人間の誰かが一直線に並んでいる（前のターンに向かい合った）なら、移動は運まかせ。
-  // 誰も並んでいない（前のターンは何も起きなかった）なら、人間の誰かが並ぶ移動になるまで乱数を変えて選び直す
-  // （1回目は今までと同じ乱数。SHOWDOWN_TRIES 回でだめなら1回目の移動にする）。
-  // 2人だと向かい合うのはおよそ7割、何も起きないターンは2回までしか続かない。
+  // 向かい合い（人間の誰かが一直線に並ぶ）になるかどうかを、向かい合いが続いたターン数 showdownStreak で決める。
+  // なる確率は SHOWDOWN_CHANCE（はじめ・何も起きなかった直後 100%、1回後 50%、2回後 25%、3回後 10%、その後 0%）。
+  // 決め方は席とターンで決まる乱数なので、同じシードなら同じ結果。
+  // 狙いどおりの移動になるまで乱数を変えて最大 SHOWDOWN_TRIES 回選び直し、だめなら1回目の移動にする
+  // （1回目は今までと同じ乱数）。4人以上だとほぼどんな移動でも誰かが並ぶので、「向かい合わない」を
+  // 狙ったときは1回目に落ちることが多い。それは仕様として許す。
   computeAutoMoves() {
     const base = (this.seed || '') + '_' + this.currentTurn + '_allmoves';
-    const tries = this.hasShowdownAfter(new Map()) ? 1 : SHOWDOWN_TRIES;
+    const chance = SHOWDOWN_CHANCE[this.showdownStreak] ?? 0;
+    const want = new SeededRandom(`${base}_want`).next() < chance;
     let first = null;
-    for (let k = 0; k < tries; k++) {
+    for (let k = 0; k < SHOWDOWN_TRIES; k++) {
       const moves = this.planMoves(new SeededRandom(k === 0 ? base : `${base}_${k}`));
       if (!first) first = moves;
-      if (this.hasShowdownAfter(moves)) return moves;
+      if (this.hasShowdownAfter(moves) === want) return moves;
     }
     return first;
   }
-  // moves を適用したとき、人間（いなければ誰か）が一直線に並ぶか。盤は変えない。
+  // 人間（いなければ誰か）の誰かが、別のプレイヤーと一直線に並んでいるか
+  humansInLine(players = this.players) {
+    const humans = [...players.values()].filter(p => !p.isCPU);
+    const pool = humans.length ? humans : [...players.values()];
+    return pool.some(p => this.getAlignedOpponents(p.id, players).length > 0);
+  }
+  // moves を適用したとき、humansInLine になるか。盤は変えない。
   hasShowdownAfter(moves) {
     const clone = new Map([...this.players].map(([id, p]) => [id, { ...p, pos: { ...p.pos } }]));
     new TurnResolver(clone, this.mapSize).resolveAutoMoves(moves);
-    const humans = [...clone.values()].filter(p => !p.isCPU);
-    const pool = humans.length ? humans : [...clone.values()];
-    return pool.some(p => this.getAlignedOpponents(p.id, clone).length > 0);
+    return this.humansInLine(clone);
   }
   planMoves(rng) {
     // 全プレイヤー分の移動を一括で決める（3ターン周期：1,2はランダム、3は近づく）
@@ -513,4 +529,4 @@ class GameManager {
   }
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { PLAYER_COLORS, DIRECTIONS, DIR_VEC, ACTION_COSTS, MAX_AMMO, START_AMMO, LAST_SPURT_TURNS, SeededRandom, TurnResolver, GameManager };
+if (typeof module !== 'undefined' && module.exports) module.exports = { PLAYER_COLORS, DIRECTIONS, DIR_VEC, ACTION_COSTS, MAX_AMMO, START_AMMO, LAST_SPURT_TURNS, MAX_GUARD_STREAK, SHOWDOWN_CHANCE, SeededRandom, TurnResolver, GameManager };

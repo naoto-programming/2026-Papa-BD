@@ -408,8 +408,14 @@ const scenarios = {
 
   // 最初のターンは たま 1こ: はねかえす は押せず、理由が書いてある
   async disabledButtonsExplain(page) {
-    await setup(page, { names: ['', ''] });
-    await waitForChoice(page);
+    // 1ターン目に向かい合わない試合（2%ほど）は、たまが2こになってから選ぶことがあるので、たま 1こ で選ぶまで やり直す
+    // （対戦中に開き直すと「離れますか？」が出るので、そのときは はいを押す）
+    page.on('dialog', (d) => d.accept().catch(() => {}));
+    for (let tries = 0; tries < 5; tries++) {
+      await setup(page, { names: ['', ''] });
+      await waitForChoice(page);
+      if ((await page.locator('#ammo-display').innerText()) === '●○○') break;
+    }
     if (process.env.SCRATCH) await page.screenshot({ path: `${process.env.SCRATCH}/choice.png` });
     const reflect = page.locator('.action-btn[data-action=reflect]');
     assert(await reflect.isDisabled(), 'たま 1こ なのに はねかえす が押せる');

@@ -6,7 +6,8 @@ test('engine module exports the game classes', () => {
   for (const k of ['SeededRandom', 'TurnResolver', 'GameManager']) assert.equal(typeof E[k], 'function');
   assert.deepEqual(E.DIRECTIONS, ['up', 'down', 'left', 'right']);
   assert.deepEqual(E.ACTION_COSTS, { charge: 0, shoot: 1, guard: 0, reflect: 2 });
-  assert.deepEqual([E.MAX_AMMO, E.START_AMMO, E.LAST_SPURT_TURNS], [3, 1, 2]);
+  assert.deepEqual([E.MAX_AMMO, E.START_AMMO, E.LAST_SPURT_TURNS, E.MAX_GUARD_STREAK], [3, 1, 2, 2]);
+  assert.deepEqual(E.SHOWDOWN_CHANCE, [1, 0.5, 0.25, 0.1, 0]);
 });
 
 // ==================== 共通ヘルパー ====================
@@ -18,7 +19,7 @@ function makeGame(specs, mapSize = 7) {
     const p = g.players.get(`p${i}`);
     p.pos = { ...s.pos };
     if (s.ammo !== undefined) p.ammo = s.ammo;
-    if (s.guarded !== undefined) p.guardedLastTurn = s.guarded;
+    if (s.guardStreak !== undefined) p.guardStreak = s.guardStreak;
   });
   return g;
 }
@@ -30,8 +31,8 @@ test('setupGame creates players with defaults on distinct cells', () => {
   const g = new GameManager();
   g.setupGame([{ name: 'A', isCPU: false }, { name: 'B', isCPU: true }, { name: 'C', isCPU: false }], 5, { seed: 's1', maxTurns: 10 });
   const ps = [...g.players.values()];
-  assert.deepEqual(ps.map(p => [p.id, p.name, p.isCPU, p.ammo, p.score, p.guardedLastTurn]),
-    [['p0','A',false,1,0,false], ['p1','B',true,1,0,false], ['p2','C',false,1,0,false]]);
+  assert.deepEqual(ps.map(p => [p.id, p.name, p.isCPU, p.ammo, p.score, p.guardStreak]),
+    [['p0','A',false,1,0,0], ['p1','B',true,1,0,0], ['p2','C',false,1,0,0]]);
   assert.equal(new Set(ps.map(p => key(p.pos))).size, 3);
   assert.equal(g.maxTurns, 10);
 });
@@ -165,9 +166,9 @@ test('needsChoice: aligned and something other than charge is usable', () => {
   const g = aligned4();
   const p0 = g.players.get('p0');
   assert.equal(g.needsChoice('p4'), false);
-  for (const [ammo, guarded, want] of [[1, false, true], [0, false, true], [1, true, true], [0, true, false]]) {
-    Object.assign(p0, { ammo, guardedLastTurn: guarded });
-    assert.equal(g.needsChoice('p0'), want, `ammo ${ammo} guarded ${guarded}`);
+  for (const [ammo, guardStreak, want] of [[1, 0, true], [0, 0, true], [0, 1, true], [1, 2, true], [0, 2, false]]) {
+    Object.assign(p0, { ammo, guardStreak });
+    assert.equal(g.needsChoice('p0'), want, `ammo ${ammo} guardStreak ${guardStreak}`);
   }
 });
 
@@ -180,11 +181,11 @@ test('CPU only shoots toward an aligned opponent and never picks an action it ca
   for (const diff of ['easy', 'normal', 'hard']) {
     const g = aligned4(); g.cpuDifficulty = diff;
     for (let s = 0; s < 200; s++) {
-      for (const ammo of [0, 1, 2, 3]) for (const guarded of [false, true]) {
-        Object.assign(g.players.get('p0'), { ammo, guardedLastTurn: guarded });
-        const a = g.getCPUAction('p0', new SeededRandom(`${diff}${s}${ammo}${guarded}`));
+      for (const ammo of [0, 1, 2, 3]) for (const guardStreak of [0, 1, 2]) {
+        Object.assign(g.players.get('p0'), { ammo, guardStreak });
+        const a = g.getCPUAction('p0', new SeededRandom(`${diff}${s}${ammo}${guardStreak}`));
         if (a.type === 'shoot') assert.ok(['up', 'right'].includes(a.direction));
-        assert.ok(g.canUse('p0', a.type).ok, `${diff} ammo ${ammo} guarded ${guarded}: ${a.type}`);
+        assert.ok(g.canUse('p0', a.type).ok, `${diff} ammo ${ammo} guardStreak ${guardStreak}: ${a.type}`);
         assert.equal(g.normalizeAction('p0', a).type, a.type);
       }
     }
@@ -226,11 +227,11 @@ test('shoot costs 1 たま and reflect costs 2', () => {
   assert.deepEqual([r.ammoChanges.get('p0'), r.ammoChanges.get('p1')], [-1, -2]);
 });
 
-test('guard two turns in a row becomes charge', () => {
+test('guard up to two turns in a row; the third becomes charge', () => {
   const g = makeGame([{ pos: { x: 0, y: 0 } }, { pos: { x: 6, y: 6 } }]);
   const types = [];
-  for (let t = 0; t < 3; t++) types.push(g.resolveTurn(act({ p0: { type: 'guard' } })).actions.get('p0').type);
-  assert.deepEqual(types, ['guard', 'charge', 'guard']);
+  for (let t = 0; t < 4; t++) types.push(g.resolveTurn(act({ p0: { type: 'guard' } })).actions.get('p0').type);
+  assert.deepEqual(types, ['guard', 'guard', 'charge', 'guard']);
 });
 
 test('canUse says why an action cannot be used', () => {
@@ -238,6 +239,8 @@ test('canUse says why an action cannot be used', () => {
   assert.deepEqual(g.canUse('p0', 'shoot'), { ok: true, reason: null });
   assert.deepEqual(g.canUse('p0', 'reflect'), { ok: false, reason: 'ammo' });
   assert.deepEqual(g.canUse('p0', 'charge'), { ok: true, reason: null });
+  g.resolveTurn(act({ p0: { type: 'guard' } }));
+  assert.deepEqual(g.canUse('p0', 'guard'), { ok: true, reason: null });
   g.resolveTurn(act({ p0: { type: 'guard' } }));
   assert.deepEqual(g.canUse('p0', 'guard'), { ok: false, reason: 'tired' });
 });
@@ -264,56 +267,61 @@ const humans = (n) => Array.from({ length: n }, (_, i) => ({ name: `P${i}`, isCP
 const positions = (g) => new Map([...g.players].map(([id, p]) => [id, { ...p.pos }]));
 
 const anyoneInLine = (g) => [...g.players.keys()].some(id => g.getAlignedOpponents(id).length > 0);
-// 2人で8ターンを games 回。向かい合ったターンの数と、何も起きないターンが3回続いた回数を数える
-const playTwoPlayerGames = (games) => {
-  let turns = 0, showdown = 0, threeCalm = 0, calmRun = 0;
+// 2人で8ターンを games 回。向かい合ったターンの数と、向かい合いが続いた最長回数を数える
+const playGames = (games, n = 2, size = 5) => {
+  let turns = 0, showdown = 0, longest = 0;
   for (let s = 0; s < games; s++) {
     const g = new GameManager();
-    g.setupGame(humans(2), 5, { seed: 'sd' + s, maxTurns: 8 });
-    calmRun = 0;
+    g.setupGame(humans(n), size, { seed: `sd${n}_${s}`, maxTurns: 8 });
+    let run = 0;
     for (let t = 0; t < 8; t++) {
       g.applyMoves(g.computeAutoMoves());
       turns++;
-      if (anyoneInLine(g)) { showdown++; calmRun = 0; } else if (++calmRun === 3) threeCalm++;
+      if (anyoneInLine(g)) { showdown++; longest = Math.max(longest, ++run); } else run = 0;
       g.currentTurn++;
     }
   }
-  return { turns, showdown, threeCalm };
+  return { turns, showdown, longest };
+};
+const showdownRateAfterStreak = (streak, seeds = 600) => {
+  let showdown = 0;
+  for (let s = 0; s < seeds; s++) {
+    const g = new GameManager();
+    g.setupGame(humans(2), 5, { seed: `st${streak}_${s}`, maxTurns: 8 });
+    g.showdownStreak = streak;
+    g.applyMoves(g.computeAutoMoves());
+    if (anyoneInLine(g)) showdown++;
+  }
+  return showdown / seeds;
 };
 
-test('computeAutoMoves: two players face each other often, but not every turn', () => {
-  const { turns, showdown } = playTwoPlayerGames(200);
+test('showdown chance falls with the streak: 100, 50, 25, 10, 0 percent', () => {
+  const within = (streak, lo, hi) => { const r = showdownRateAfterStreak(streak); assert.ok(r >= lo && r <= hi, `streak ${streak}: ${r}`); };
+  within(0, 0.95, 1);
+  within(1, 0.42, 0.58);
+  within(2, 0.17, 0.33);
+  within(3, 0.05, 0.16);
+  assert.equal(showdownRateAfterStreak(4), 0);
+  assert.equal(showdownRateAfterStreak(5), 0);
+});
+
+test('applyMoves counts consecutive showdown turns in showdownStreak', () => {
+  const g = makeGame([{ pos: { x: 0, y: 0 } }, { pos: { x: 3, y: 0 } }], 5);
+  assert.equal(g.showdownStreak, 0);
+  g.applyMoves(new Map());
+  assert.equal(g.showdownStreak, 1);
+  g.applyMoves(new Map());
+  assert.equal(g.showdownStreak, 2);
+  g.players.get('p1').pos = { x: 3, y: 2 };
+  g.applyMoves(new Map());
+  assert.equal(g.showdownStreak, 0);
+});
+
+test('two-player games: never 5 showdown turns in a row, about 60 percent overall', () => {
+  const { turns, showdown, longest } = playGames(200);
   const rate = showdown / turns;
-  assert.ok(rate >= 0.6 && rate <= 0.8, `${showdown}/${turns}`);
-});
-
-test('computeAutoMoves: a calm turn is almost always followed by a showdown', () => {
-  let calm = 0, followed = 0;
-  for (let s = 0; s < 200; s++) {
-    const g = new GameManager();
-    g.setupGame(humans(2), 5, { seed: 'cf' + s, maxTurns: 8 });
-    for (let t = 0; t < 8; t++) {
-      const wasCalm = !anyoneInLine(g);
-      g.applyMoves(g.computeAutoMoves());
-      if (wasCalm) { calm++; if (anyoneInLine(g)) followed++; }
-      g.currentTurn++;
-    }
-  }
-  assert.ok(followed / calm >= 0.95, `${followed}/${calm}`);
-  assert.equal(playTwoPlayerGames(200).threeCalm, 0);
-});
-
-test('computeAutoMoves leaves the move to chance when someone is already in line', () => {
-  let checked = 0;
-  for (let s = 0; s < 200; s++) {
-    const g = new GameManager();
-    g.setupGame(humans(2), 5, { seed: 'ch' + s, maxTurns: 8 });
-    if (!anyoneInLine(g)) continue;
-    checked++;
-    const chance = g.planMoves(new SeededRandom(`ch${s}_0_allmoves`));
-    assert.deepEqual([...g.computeAutoMoves()], [...chance], `seed ch${s}`);
-  }
-  assert.ok(checked >= 20, `only ${checked} seeds started in line`);
+  assert.ok(longest <= 4, `longest run ${longest}`);
+  assert.ok(rate >= 0.5 && rate <= 0.75, `${showdown}/${turns}`);
 });
 
 test('computeAutoMoves is deterministic for a seed', () => {
@@ -437,4 +445,11 @@ test('CPUs choosing in the same turn without an rng argument act independently',
     if (types.every(x => x === types[0])) allSame++;
   }
   assert.ok(allSame < 30, `all five CPUs chose the same action in ${allSame}/300 turns`);
+});
+
+test('bullet trails remember who fired them, even after a reflection', () => {
+  const g = makeGame([{ pos: { x: 0, y: 3 }, ammo: 1 }, { pos: { x: 4, y: 3 }, ammo: 2 }]);
+  const r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' }, p1: { type: 'reflect' } }));
+  assert.ok(r.bulletTrails.length > 0);
+  for (const tr of r.bulletTrails) assert.equal(tr.firedBy, 'p0', JSON.stringify(tr));
 });
