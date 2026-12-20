@@ -7,7 +7,7 @@ test('engine module exports the game classes', () => {
   assert.deepEqual(E.DIRECTIONS, ['up', 'down', 'left', 'right']);
   assert.deepEqual(E.ACTION_COSTS, { charge: 0, shoot: 1, guard: 0, reflect: 2 });
   assert.deepEqual([E.MAX_AMMO, E.START_AMMO, E.LAST_SPURT_TURNS, E.MAX_GUARD_STREAK], [3, 1, 2, 2]);
-  assert.deepEqual(E.SHOWDOWN_CHANCE, [1, 0.5, 0.25, 0.1, 0]);
+  assert.deepEqual(E.SHOWDOWN_CHANCE, [1, 0.7, 0.45, 0.2, 0]);
 });
 
 // ==================== 共通ヘルパー ====================
@@ -347,12 +347,13 @@ const showdownRateAfterStreak = (streak, seeds = 600) => {
   return showdown / seeds;
 };
 
-test('showdown chance falls with the streak: 100, 50, 25, 10, 0 percent', () => {
+// 2026-12-20 ユーザーの希望「向かい合う確率を少し高めて」で 50・25・10% から 70・45・20% に（4回続いたら 0% はそのまま）
+test('showdown chance falls with the streak: 100, 70, 45, 20, 0 percent', () => {
   const within = (streak, lo, hi) => { const r = showdownRateAfterStreak(streak); assert.ok(r >= lo && r <= hi, `streak ${streak}: ${r}`); };
   within(0, 0.95, 1);
-  within(1, 0.42, 0.58);
-  within(2, 0.17, 0.33);
-  within(3, 0.05, 0.16);
+  within(1, 0.62, 0.78);
+  within(2, 0.37, 0.53);
+  within(3, 0.13, 0.27);
   assert.equal(showdownRateAfterStreak(4), 0);
   assert.equal(showdownRateAfterStreak(5), 0);
 });
@@ -374,6 +375,61 @@ test('spreading out does not stop showdowns: 2 players still face off after a ca
   }
 });
 
+test('applyMoves counts, for each player, the turns spent facing someone', () => {
+  const g = makeGame([{ pos: { x: 0, y: 0 } }, { pos: { x: 3, y: 0 } }, { pos: { x: 5, y: 5 }, isCPU: true }], 7);
+  const faces = () => [...g.players.values()].map(p => p.faceCount);
+  assert.deepEqual(faces(), [0, 0, 0]);
+  g.applyMoves(new Map());
+  assert.deepEqual(faces(), [1, 1, 0]);
+  g.players.get('p2').pos = { x: 3, y: 5 };
+  g.applyMoves(new Map());
+  assert.deepEqual(faces(), [2, 2, 1]);
+});
+
+// 何人でも、ひとりひとりが向かい合うターンの数を 8ターンで数える（人間と CPU の まぜかたも いろいろ）
+const FACE_CASES = [[3, 6, 3], [3, 6, 1], [4, 6, 4], [4, 6, 1], [5, 7, 5], [6, 7, 6], [6, 7, 2], [4, 9, 4]];
+const faceCounts = (n, size, humanCount, games) => {
+  const out = [];
+  for (let s = 0; s < games; s++) {
+    const g = new GameManager();
+    const defs = Array.from({ length: n }, (_, i) => ({ name: `P${i}`, isCPU: i >= humanCount }));
+    g.setupGame(defs, size, { seed: `face${n}_${size}_${humanCount}_${s}`, maxTurns: 8 });
+    const count = new Map([...g.players.keys()].map(id => [id, 0]));
+    for (let t = 0; t < 8; t++) {
+      g.applyMoves(g.computeAutoMoves());
+      for (const id of g.players.keys()) if (g.getAlignedOpponents(id).length) count.set(id, count.get(id) + 1);
+      g.currentTurn++;
+    }
+    out.push([...count.values()]);
+  }
+  return out;
+};
+
+// 2026-12-20 ユーザーの希望「全員が同じくらいの数向き合うようにして」。
+// 以前は 1試合で いちばん多い人と少ない人の差が 平均 2〜3.5ターン、3ターン以上の差が 4〜8割の試合であった
+test('everyone faces off about the same number of times in a game', () => {
+  for (const [n, size, h] of FACE_CASES) {
+    const games = faceCounts(n, size, h, 100);
+    const gaps = games.map(c => Math.max(...c) - Math.min(...c));
+    const mean = gaps.reduce((a, b) => a + b, 0) / gaps.length;
+    const wide = gaps.filter(d => d >= 3).length;
+    assert.ok(mean <= 1, `${n} players (${h} human) on ${size}x${size}: mean gap ${mean}`);
+    assert.ok(wide <= 3, `${n} players (${h} human) on ${size}x${size}: ${wide} games with a gap of 3 or more`);
+  }
+});
+
+// 何人でも、ひとりひとりが向かい合うのは だいたい 4ターンに3回。いちばん少ない人も 6割以上
+// （以前は 3人以上だと ひとりあたり 約5割、いちばん少ない人は 3〜4割）
+test('each player faces someone on most turns, whatever the number of players', () => {
+  for (const [n, size, h] of FACE_CASES) {
+    const games = faceCounts(n, size, h, 100);
+    const rate = games.flat().reduce((a, b) => a + b, 0) / (games.length * n * 8);
+    const least = games.reduce((a, c) => a + Math.min(...c), 0) / (games.length * 8);
+    assert.ok(rate >= 0.65 && rate <= 0.85, `${n} players (${h} human) on ${size}x${size}: rate ${rate}`);
+    assert.ok(least >= 0.6, `${n} players (${h} human) on ${size}x${size}: least ${least}`);
+  }
+});
+
 test('applyMoves counts consecutive showdown turns in showdownStreak', () => {
   const g = makeGame([{ pos: { x: 0, y: 0 } }, { pos: { x: 3, y: 0 } }], 5);
   assert.equal(g.showdownStreak, 0);
@@ -391,7 +447,8 @@ test('two-player games: never 5 showdown turns in a row before the final turn, w
   const rate = showdown / turns;
   assert.ok(longest <= 4, `longest run ${longest}`);
   assert.equal(finals, 200);
-  assert.ok(rate >= 0.5 && rate <= 0.8, `${showdown}/${turns}`);
+  // 50・25・10% のころは 約 0.69。70・45・20% で 約 0.75（4回続いたら休むので 0.8 より上には ならない）
+  assert.ok(rate >= 0.72 && rate <= 0.8, `${showdown}/${turns}`);
 });
 
 // ==================== さいごのターンは必ず向かい合う ====================

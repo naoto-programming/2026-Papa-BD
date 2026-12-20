@@ -13,9 +13,10 @@ const SPURT_BONUS = { chargeGain: 2, hitPoints: 3, guardPoints: 1, reflectCost: 
 // まもるを続けて使える最大ターン数（3ターン目は使えない）
 const MAX_GUARD_STREAK = 2;
 // 次のターンが向かい合い（人間の誰かが一直線に並ぶ）になる確率。添字は「向かい合いが何ターン続いたか」
-// 0=はじめ・何も起きなかった直後は必ず、1回目の後 50%、2回目の後 25%、3回目の後 10%、4回続いたら 0%（範囲外も 0%）
+// 0=はじめ・何も起きなかった直後は必ず、1回目の後 70%、2回目の後 45%、3回目の後 20%、4回続いたら 0%（範囲外も 0%）
+// （2026-12-20 ユーザーの希望「向かい合う確率を少し高めて」で 50・25・10% から上げた）
 // ただし、さいごのターンは続いた回数に関係なく、全員が誰かと並ぶ（GameManager.forceAllInLine）
-const SHOWDOWN_CHANCE = [1, 0.5, 0.25, 0.1, 0];
+const SHOWDOWN_CHANCE = [1, 0.7, 0.45, 0.2, 0];
 // 向かい合う／向かい合わない移動になるまで、移動を選び直す回数の上限
 const SHOWDOWN_TRIES = 12;
 // ボーナス⭐発表の賞（同点は全員、数が0の賞は出さない）
@@ -261,7 +262,7 @@ class GameManager {
       const id = `p${i}`;
       this.players.set(id, {
         id, name: def.name, isCPU: !!def.isCPU, pos: shuffled[i], ammo: START_AMMO, score: 0, isAlive: true,
-        hitCount: 0, shotCount: 0, landedCount: 0, blockCount: 0, pickupCount: 0, guardStreak: 0,
+        hitCount: 0, shotCount: 0, landedCount: 0, blockCount: 0, pickupCount: 0, guardStreak: 0, faceCount: 0,
       });
     });
     this.showdownStreak = 0;
@@ -333,6 +334,8 @@ class GameManager {
   applyMoves(moves) {
     const moved = new TurnResolver(this.players, this.mapSize).resolveAutoMoves(moves);
     this.showdownStreak = this.humansInLine() ? this.showdownStreak + 1 : 0;
+    // ひとりひとりが 向かい合ったターンの数（全員が同じくらいになるよう computeAutoMoves が使う）
+    for (const p of this.players.values()) if (this.getAlignedOpponents(p.id).length) p.faceCount = (p.faceCount || 0) + 1;
     return moved;
   }
   // 人数に合わせた盤の大きさ（開始画面の「おまかせ」）
@@ -411,12 +414,13 @@ class GameManager {
 
   // 全員分の移動を決める。
   // 向かい合い（人間の誰かが一直線に並ぶ）になるかどうかを、向かい合いが続いたターン数 showdownStreak で決める。
-  // なる確率は SHOWDOWN_CHANCE（はじめ・何も起きなかった直後 100%、1回後 50%、2回後 25%、3回後 10%、その後 0%）。
+  // なる確率は SHOWDOWN_CHANCE（はじめ・何も起きなかった直後 100%、1回後 70%、2回後 45%、3回後 20%、その後 0%）。
   // 決め方は席とターンで決まる乱数なので、同じシードなら同じ結果。
-  // 乱数を変えて SHOWDOWN_TRIES 通りの移動を作り、狙いどおりのものの中から いちばん駒が散らばるもの を選ぶ
-  // （2026-12-20 ユーザーの希望「一か所に集まっているので分散して」）。狙いどおりのものがなければ、
-  // いちばん散らばるもの。4人以上だとほぼどんな移動でも誰かが並ぶので、「向かい合わない」は叶わないことが多い。
-  // さいごのターンは、CPU もふくめて全員が誰かと並ぶ移動を選ぶ。なければ forceAllInLine で作る。
+  // 乱数を変えて SHOWDOWN_TRIES 通りの移動を作り、狙いどおりのものの中から fairestPlan で選び、polishPlan で整える。
+  // fairestPlan は、向かい合った回数が全員 同じくらいになるもの（2026-12-20 ユーザーの希望「全員が同じくらいの数
+  // 向き合うように」）、同じなら いちばん駒が散らばるもの（同じ日の希望「一か所に集まっているので分散して」）。
+  // 狙いどおりのものがなければ直す：さいごのターンは forceAllInLine、向かい合いにしたいときは nudgeIntoLine。
+  // 向かい合わないターンにしたいのに できない（4人以上だと よくある）ときは、並ぶ人間が いちばん少ないもの。
   computeAutoMoves() {
     const base = (this.seed || '') + '_' + this.currentTurn + '_allmoves';
     const final = this.isFinalTurn();
@@ -428,12 +432,61 @@ class GameManager {
       plans.push({ moves, after: this.afterMoves(moves) });
     }
     const fits = (pl) => final ? this.everyoneInLine(pl.after) : this.humansInLine(pl.after) === want;
-    const good = plans.filter(fits);
-    if (good.length) return this.mostSpread(good).moves;
-    const spread = this.mostSpread(plans).moves;
-    if (final) return this.forceAllInLine(spread);
-    if (want) return this.nudgeIntoLine(spread) || spread;
-    return spread;
+    const calmFirst = !want && !final;
+    let good = plans.filter(fits);
+    let keep = fits;
+    if (!good.length) {
+      const first = this.fairestPlan(plans, calmFirst).moves;
+      const fixed = final ? this.forceAllInLine(first) : want ? this.nudgeIntoLine(first) : null;
+      if (fixed) good = [{ moves: fixed, after: this.afterMoves(fixed) }];
+      else { good = plans; keep = () => true; }
+    }
+    return this.polishPlan(this.fairestPlan(good, calmFirst), keep, calmFirst).moves;
+  }
+  // plans（{ moves, after }）から いちばん よいものを選ぶ。くらべる順（同点のときだけ 次を見る）：
+  // 1. calmFirst のときは 並ぶ人間が少ないもの
+  // 2. このターンのあと、向かい合った回数の差（いちばん多い人 − いちばん少ない人）が小さいもの
+  // 3. 回数が少ない人ほど 並ぶもの（並んだ人の「いちばん多い人との差」の合計が大きいもの）
+  // 4. 駒が散らばるもの（spreadScore）。それも同じなら先のもの
+  fairestPlan(plans, calmFirst = false) {
+    const counts = new Map([...this.players].map(([id, p]) => [id, p.faceCount || 0]));
+    const most = Math.max(...counts.values());
+    const keyOf = (after) => {
+      const inLine = new Set([...after.keys()].filter(id => this.getAlignedOpponents(id, after).length > 0));
+      const next = [...counts].map(([id, c]) => c + (inLine.has(id) ? 1 : 0));
+      let humans = 0, behind = 0;
+      for (const id of inLine) {
+        if (!after.get(id).isCPU) humans++;
+        behind += most - counts.get(id);
+      }
+      return [calmFirst ? -humans : 0, -(Math.max(...next) - Math.min(...next)), behind, this.spreadScore(after)];
+    };
+    let best = plans[0], bestKey = null;
+    for (const pl of plans) {
+      const k = keyOf(pl.after);
+      if (!bestKey || GameManager.keyBeats(k, bestKey)) { best = pl; bestKey = k; }
+    }
+    return best;
+  }
+  // a が b より よいか（前から順に くらべる）
+  static keyBeats(a, b) {
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] > b[i];
+    return false;
+  }
+  // 選んだ移動を 1人ずつ ふつうの移動（動かない・1〜2マス）に 変えてみて、keep を守ったまま
+  // fairestPlan で よりよくなるものがあれば それにする（1回だけ。乱数は使わない）
+  polishPlan(plan, keep, calmFirst = false) {
+    const options = [null, ...DIRECTIONS.flatMap(dir => [{ dir, dist: 1 }, { dir, dist: 2 }])];
+    const cands = [plan];
+    for (const id of [...this.players.keys()].sort()) {
+      for (const m of options) {
+        const moves = new Map(plan.moves);
+        if (m) moves.set(id, m); else moves.delete(id);
+        const pl = { moves, after: this.afterMoves(moves) };
+        if (keep(pl)) cands.push(pl);
+      }
+    }
+    return this.fairestPlan(cands, calmFirst);
   }
   // 向かい合いにしたいのに どの移動でも並ばなかったとき、1人だけ ふつうの移動（1〜2マスか動かない）に
   // 変えて並ぶものを探す。なければ2人の移動を変えて探す。見つかった中で いちばん散らばるものを返す。なければ null
