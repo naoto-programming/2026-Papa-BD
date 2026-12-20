@@ -878,25 +878,26 @@ test('たまボックス: walking over a box gives 2 たま (up to 3), and the b
   for (const [ammo, gain] of [[0, 2], [2, 1]]) {
     const g = makeGame([{ pos: { x: 0, y: 0 }, ammo }, { pos: { x: 4, y: 4 } }], 5);
     g.gimmicks.ammoBox = true;
-    g.boxes = [{ x: 1, y: 0 }];
+    g.boxes = [{ x: 1, y: 0 }, { x: 4, y: 0 }];
     const prev = positions(g);
     g.applyMoves(new Map([['p0', { dir: 'right', dist: 2 }]]));
     const { boxPickups, boxSpawned } = g.collectStars(prev);
     assert.deepEqual(boxPickups.map(k => [k.id, k.pos.x, k.pos.y, k.gain]), [['p0', 1, 0, gain]]);
     assert.equal(g.players.get('p0').ammo, ammo + gain);
-    assert.equal(g.boxes.length, 1);
-    assert.deepEqual(boxSpawned, g.boxes);
-    const used = new Set([...occupiedCells(g), ...g.stars.map(key), '1,0']);
-    assert.ok(!used.has(key(g.boxes[0])), JSON.stringify(g.boxes));
+    assert.equal(g.boxes.length, 2);
+    assert.equal(boxSpawned.length, 1);
+    assert.deepEqual(g.boxes[0], { x: 4, y: 0 });
+    const used = new Set([...occupiedCells(g), ...g.stars.map(key), '1,0', '4,0']);
+    assert.ok(!used.has(key(boxSpawned[0])), JSON.stringify(g.boxes));
   }
   // たまが いっぱいの人は ひろわない（ボックスは のこる）
   const g = makeGame([{ pos: { x: 0, y: 0 }, ammo: 3 }, { pos: { x: 4, y: 4 } }], 5);
   g.gimmicks.ammoBox = true;
-  g.boxes = [{ x: 1, y: 0 }];
+  g.boxes = [{ x: 1, y: 0 }, { x: 4, y: 0 }];
   const prev = positions(g);
   g.applyMoves(new Map([['p0', { dir: 'right', dist: 2 }]]));
   assert.deepEqual(g.collectStars(prev).boxPickups, []);
-  assert.deepEqual(g.boxes, [{ x: 1, y: 0 }]);
+  assert.deepEqual(g.boxes, [{ x: 1, y: 0 }, { x: 4, y: 0 }]);
 });
 
 test('ハプニング: every third turn except the final one, only when turned on', () => {
