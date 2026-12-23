@@ -15,13 +15,13 @@ class Stage {
   // ---------- 決まりごと（DOM を使わない。テストあり） ----------
 
   // ターンのはじめのコール。さいご > ラストスパート > スタート > ふつう の順に優先する。
-  // bonus（SPURT_BONUS）を渡すと、ラストスパートのコールに わざ パワーアップ（powers）をつける。
+  // bonus（SPURT_BONUS）を渡すと、ラストスパートのコールに わざ パワーアップ（powers。shotAmmo は powerUps と おなじ）をつける。
   // ラストスパートは のこりの ターン ぜんぶ みんな だれかと たいけつ（2026-12-23 から ⭐2ばい は なし）
-  static callFor(currentTurn, maxTurns, spurtTurns, bonus = null) {
+  static callFor(currentTurn, maxTurns, spurtTurns, bonus = null, shotAmmo = 0) {
     if (currentTurn === maxTurns - 1) return { kind: 'final', text: 'ファイナル ターン！', sub: 'さいごは みんな たいけつ！' };
     if (currentTurn === maxTurns - spurtTurns) {
       const c = { kind: 'spurt', text: '🔥 ラストスパート！', sub: `のこり ${spurtTurns}ターン みんな たいけつ！` };
-      if (bonus) c.powers = Stage.powerUps(bonus);
+      if (bonus) c.powers = Stage.powerUps(bonus, shotAmmo);
       return c;
     }
     if (currentTurn === 0) return { kind: 'start', text: 'スタート！', sub: 'ターン 1' };
@@ -30,12 +30,13 @@ class Stage {
 
   // ラストスパートで つよくなる わざ（ボタンの順）。bonus は SPURT_BONUS の形（chargeGain・hitPoints・guardAmmo）。
   // note はボタン・「わざ パワーアップ！」のカード・あそびかた に そのまま出す（せまい ボタンに 入るように みじかく）。
-  // うつ・つらぬく・はねかえす は 当てたら（はねかえすは はねかえした たまが 当たったら）⭐、まもるは ふせいだら たまが ふえる
-  static powerUps(bonus) {
+  // うつ・つらぬく・はねかえす は 当てたら（はねかえすは はねかえした たまが 当たったら）⭐、まもるは ふせいだら たまが ふえる。
+  // shotAmmo（SHOT_HIT_AMMO）は うつで 当てたら もどる たま（2026-12-24。ラストスパートも。うつ だけに 書く）
+  static powerUps(bonus, shotAmmo = 0) {
     const hit = `あてたら ⭐${bonus.hitPoints}`;
     return [
       { type: 'charge', icon: '🔋', name: 'ためる', note: `たま +${bonus.chargeGain}` },
-      { type: 'shoot', icon: '🔫', name: 'うつ', note: hit },
+      { type: 'shoot', icon: '🔫', name: 'うつ', note: shotAmmo > 0 ? `${hit} たま+${shotAmmo}` : hit },
       { type: 'pierce', icon: '⚡', name: 'つらぬく', note: hit },
       { type: 'guard', icon: '🛡️', name: 'まもる', note: `ふせいだら たま+${bonus.guardAmmo}` },
       { type: 'reflect', icon: '🔁', name: 'はねかえす', note: hit },
@@ -112,6 +113,12 @@ class Stage {
   // のこりの まもる（一覧・選ぶ画面・まもるボタン）
   static guardLeftText(left) { return `あと ${left}かい`; }
 
+  // うつボタンの書き方（cost は ACTION_COSTS.shoot、back は SHOT_HIT_AMMO。2026-12-24 から 当てたら たまが もどる）
+  static shootNote(cost, back) {
+    if (!(back > 0)) return `たま ${cost}こ`;
+    return `たま ${cost}こ ${back === cost ? 'あてたら もどる' : `あてたら たま+${back}`}`;
+  }
+
   // まもるボタンの書き方（使えるとき）。ふつうは のこりの数。ラストスパートは パワーアップの書き方のまま、
   // のこりの数は sub（ボタンの すみの 小さな札。ボタンの高さを かえないように）
   static guardNote(left, powerNote = '') {
@@ -167,21 +174,19 @@ class Stage {
     return [head, what];
   }
 
-  // たまボックスを ひろったときの ログ（盤の ⭐ は 2026-12-23 で なくなった）
-  static boxLog(name, b) { return `📦 ${name} が たまボックスを ひろった！ たま +${b.gain}`; }
-
   // ---------- けっかの ログ・ボーナス⭐・けっか画面（2026-12-23。DOM を使わない。テストあり） ----------
 
   // 当たり 1つぶんの ログ（[{ type, text }]。type は ログの色）。h は result.hits の1つ、nameOf は id → 名前。
   // つらぬく（h.pierce）・まもりを わった（h.brokeGuard）・1いボーナス（h.bounty。h.points の なかみ）・
-  // ラストスパートの まもるで ふえた たま（h.gain）も 書く。1いボーナスは べつの行にして、⭐ の数は 2行で h.points に なる
+  // ラストスパートの まもるで ふえた たま（h.gain）・うつで 当てて もどった たま（h.refund。2026-12-24）も 書く。
+  // 1いボーナスは べつの行にして、⭐ の数は 2行で h.points に なる
   static hitLogs(h, nameOf) {
     const s = nameOf(h.shooterId), t = nameOf(h.targetId);
     const tama = h.pierce ? 'つらぬく たま' : 'たま';
     if (h.kind === 'blocked') return [{ type: 'block', text: `🛡️ ${t} が ${s} の たまを ふせいだ！${h.gain ? ` たま+${h.gain}` : ''}` }];
     if (h.kind === 'reflect') return [{ type: 'reflect', text: `🔁 ${t} が ${s} の ${tama}を はねかえした！` }];
     const bounty = h.bounty || 0;
-    const plus = `⭐+${(h.points || 0) - bounty}`;
+    const plus = `⭐+${(h.points || 0) - bounty}${h.refund > 0 ? ` たま+${h.refund}` : ''}`;
     let text;
     if (h.byReflection) text = `💥 ${s} が はねかえした たまが ${t} に あたった！ ${plus}`;
     else if (h.brokeGuard) text = `💥 ${s} が ${t} の まもりを つらぬいた！ ${plus}`;
@@ -189,6 +194,46 @@ class Stage {
     const lines = [{ type: 'hit', text }];
     if (bounty) lines.push({ type: 'hit', text: `👑 ${s} は 1いに あてた！ ⭐+${bounty}` });
     return lines;
+  }
+
+  // 弾どうしが ぶつかったときの ログ。c は result.clashes の1つ、trails は result.bulletTrails。
+  // c.through（そのまま とぶ ふつうの弾の bulletId）が あれば、つらぬく だけ くだけて うつは とんでいった（2026-12-24）。
+  // くだけた つらぬく は、その ステップに その ところで おわった 線（path の 長さは ステップ + 1）。名前は うった人（firedBy）
+  static clashLog(c, trails = [], nameOf = (id) => id) {
+    const through = (c && c.through) || [];
+    if (!through.length) return '💥 たまどうしが ぶつかって きえた！';
+    const who = (list) => [...new Set(list.map((tr) => tr.firedBy || tr.ownerId))].map(nameOf).join('・');
+    const burst = trails.filter((tr) => {
+      const end = tr.path && tr.path[tr.path.length - 1];
+      return tr.pierce && tr.end === 'clash' && end && end.x === c.x && end.y === c.y && tr.path.length === c.step + 1;
+    });
+    const flying = through.map((id) => trails.find((tr) => tr.bulletId === id)).filter(Boolean);
+    const a = burst.length ? `${who(burst)} の つらぬくが` : 'つらぬくが';
+    const b = flying.length ? `${who(flying)} の たまは` : 'うつの たまは';
+    return `💥 ${a} くだけた！ ${b} そのまま とぶ！`;
+  }
+
+  // 1ターンの 当たりと 弾どうしの ぶつかりの ログ（[{ type, text }]）。おきた ステップの 順。
+  // 同じ ステップなら ぶつかりが 先（エンジンも 先に 見る）、当たりどうしは エンジンの 順のまま（sort は 安定）
+  static resultLines(result, nameOf) {
+    const trails = result.bulletTrails || [];
+    const events = [
+      ...(result.clashes || []).map((c) => ({ step: c.step || 0, order: 0, lines: [{ type: 'system', text: Stage.clashLog(c, trails, nameOf) }] })),
+      ...(result.hits || []).map((h) => ({ step: h.step || 0, order: 1, lines: Stage.hitLogs(h, nameOf) })),
+    ];
+    events.sort((x, y) => x.step - y.step || x.order - y.order);
+    return events.flatMap((e) => e.lines);
+  }
+
+  // 公開のときに 一覧に出す たま（id → 数）。before は ターンの はじめの たま、actions は result.actions、costs は ACTION_COSTS。
+  // つかった たまだけ ひく（ためた・当てて もどった・ふせいで ふえた たまは 解決の あとで 一覧に 出る）
+  static spentAmmo(before, actions, costs) {
+    const out = new Map();
+    for (const [id, n] of before) {
+      const a = actions && actions.get(id);
+      out.set(id, Math.max(0, n - ((a && costs[a.type]) || 0)));
+    }
+    return out;
   }
 
   // だれとも ならんでいない ターンに たまを ⭐ に かえたときの ログ。s は result.stars の1つ（{ id, points }）
