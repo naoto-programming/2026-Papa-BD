@@ -167,20 +167,41 @@ test('playResolution waits for the hit-stop as well as the bullets', () => {
   } finally { r.cancel('resolution'); }
 });
 
-test('the final turn plays the bullets in slow motion with a longer hit-stop', () => {
+// 2026-12-24 ユーザーの希望「最後の攻撃シーンはかなりスローモーションに」: 1.6倍 → 3倍
+test('the final turn plays the aim and the bullets in heavy slow motion (3x) with a longer hit-stop', () => {
   const { g, result } = duel(true);
   assert.equal(result.turn, g.maxTurns - 1);
   const r = bareRenderer(g);
   r.playResolution(result);
   try {
-    const k = GameRenderer.FINAL_SLOW;
-    assert.ok(k > 1);
+    assert.equal(GameRenderer.FINAL_SLOW, 3, 'much slower than the old 1.6x');
     assert.equal(r.resolution.final, true);
-    assert.ok(near(r.resolution.step, GameRenderer.STEP_MS * k));
+    assert.ok(near(r.resolution.step, GameRenderer.STEP_MS * 3));
+    assert.ok(near(r.resolution.launch, GameRenderer.LAUNCH_MS * 3), 'the aim is slow too');
     const stop = GameRenderer.HITSTOP_MS.hit * GameRenderer.FINAL_STOP;
     assert.ok(stop > GameRenderer.HITSTOP_MS.hit);
-    assert.ok(near(r.resolution.ms, r.resolution.launch + 4 * r.resolution.step + GameRenderer.RESOLUTION_TAIL_MS + stop));
+    // 当たったら スローの まま ゆれつづけるので、ゆれが おさまるまで 待つ
+    const land = r.resolution.launch + 4 * r.resolution.step + stop, Q = GameRenderer.FINAL_QUAKE;
+    assert.ok(near(r.resolution.ms, Math.max(land + GameRenderer.RESOLUTION_TAIL_MS, land + Q.ms + Q.settle)));
+    assert.ok(r.resolution.ms >= 4000 && r.resolution.ms <= 9000, `${r.resolution.ms}ms`);
   } finally { r.cancel('resolution'); }
+});
+
+test('shakeOffset with a hold keeps shaking hard through the hold, then calms down', () => {
+  const fx = [{ type: 'shake', t0: 0, dur: 1600, mag: 20, hold: 700, rate: 2 }];
+  const peak = (a, b) => {
+    let m = 0;
+    for (let t = a; t < b; t += 3) { const o = GameRenderer.shakeOffset(fx, t, false); m = Math.max(m, Math.hypot(o.x, o.y)); }
+    return m;
+  };
+  assert.ok(peak(0, 100) > 14, 'hard from the start');
+  assert.ok(peak(550, 700) > 14, 'still hard at the end of the hold');
+  assert.ok(peak(1450, 1600) < 4, 'calm at the end');
+  for (let t = 0; t < 1700; t += 7) {
+    const o = GameRenderer.shakeOffset(fx, t, false);
+    assert.ok(Math.abs(o.x) <= 20 && Math.abs(o.y) <= 20, `t=${t}`);
+  }
+  assert.deepEqual(GameRenderer.shakeOffset(fx, 300, true), { x: 0, y: 0 }, 'not with reduced motion');
 });
 
 test('a hit fires at the start of its hit-stop and the explosion is released when it ends', () => {
@@ -606,7 +627,7 @@ const drawAt = (r, t) => {
 // p0 と p1 が向かい合い、p2 は CPU。ギミックはぜんぶオン
 const gimmickGame = () => {
   const g = new E.GameManager();
-  g.setupGame([{ name: 'A' }, { name: 'B' }, { name: 'C', isCPU: true }], 5, { seed: 'gm', gimmicks: { bigStar: true, ammoBox: true, happening: true } });
+  g.setupGame([{ name: 'A' }, { name: 'B' }, { name: 'C', isCPU: true }], 5, { seed: 'gm', gimmicks: { bigStar: true, happening: true } });
   g.players.get('p0').pos = { x: 0, y: 2 };
   g.players.get('p1').pos = { x: 4, y: 2 };
   g.players.get('p2').pos = { x: 2, y: 0 };
@@ -808,26 +829,18 @@ test('showReveal clears the CPU cards (the bubbles take their place)', () => {
   } finally { r.cancel('reveal'); }
 });
 
-test('playBoxPickups bursts the crate with +N ammo and resolves after about 700ms', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+// 2026-12-24 たまボックスは なくなった（だれが ひろうかは 運だったので）
+test('ammo boxes are gone: no pickups, no crates, no box constants, and game.boxes is never read', () => {
   const g = gimmickGame();
   const r = drawable(g);
-  const empty = settled(r.playBoxPickups([]));
-  await flush();
-  assert.equal(empty.done, true, 'an empty list resolves at once');
-  const s = settled(r.playBoxPickups([{ id: 'p0', pos: { x: 1, y: 2 }, gain: 2 }]));
-  const plus = r.effects.find(e => e.type === 'points');
-  assert.ok(plus && plus.ammo && plus.text === '+2', '+2 in the ammo style');
-  assert.ok(r.effects.some(e => e.type === 'boxburst'), 'the crate bursts');
-  assert.ok(r.particles.some(p => p.color === '#48dbfb'), 'blue sparks');
-  assert.equal(r.animating(), true);
-  t.mock.timers.tick(600);
-  await flush();
-  assert.equal(s.done, false);
-  t.mock.timers.tick(150);
-  await flush();
-  assert.equal(s.done, true);
-  assert.equal(r.animating(), false);
+  for (const m of ['playBoxPickups', 'drawBoxes', 'drawCrate', 'drawBoxBursts']) assert.equal(typeof r[m], 'undefined', m);
+  for (const k of ['BOX_POP_MS', 'BOX_PICKUP_MS', 'BOX_SIZE']) assert.equal(k in GameRenderer, false, k);
+  assert.equal('boxBurst' in GameRenderer.FX, false);
+  const before = r.signature();
+  g.boxes = [{ x: 1, y: 1 }, { x: 3, y: 3 }];
+  assert.equal(r.signature(), before, 'leftover boxes on the game are ignored');
+  r.lastSig = r.signature(); r.wasBusy = false;
+  assert.equal(r.needsFrame(performance.now() + 1e6), false, 'and the board rests');
   r.draw();
 });
 
@@ -1193,4 +1206,335 @@ test('effects of a happening that start later are not drawn yet', () => {
     try { r.draw(); } finally { performance.now = real; }
     assert.equal(r.ctx.texts.includes('+2⭐'), false);
   } finally { r.cancel('happening'); }
+});
+
+// ==================== つらぬくが くだける・うつで たま+1・さいごの スロー（2026-12-24） ====================
+// p0（0,3）が 右へ つらぬく、p1（d,3）が 左へ うつ（7×7）。turn（0 始まり）を わたすと その ターンとして 解決する
+const lanceVsShot = (d, turn = 0) => {
+  const g = new E.GameManager();
+  g.setupGame([{ name: 'A' }, { name: 'B' }], 7, { seed: 'lb', maxTurns: 8 });
+  g.currentTurn = turn;
+  g.players.get('p0').pos = { x: 0, y: 3 };
+  g.players.get('p1').pos = { x: d, y: 3 };
+  g.players.get('p0').ammo = 2;
+  g.players.get('p1').ammo = 1;
+  return { g, result: play(g, { p0: { type: 'pierce', direction: 'right' }, p1: { type: 'shoot', direction: 'left' } }) };
+};
+// 解決の演出を end まで すすめて、出た文字を 順に あつめる（seen: 出た エフェクトの 種類ごとに さいしょの 1つ）
+const textsUntil = (r, end, seen = new Map()) => {
+  const out = [];
+  for (let t = r.resolution.t0; t <= end; t += 10) {
+    r.update(t);
+    for (const e of r.effects) {
+      if (e.type === 'hit' && !out.includes(e.text)) out.push(e.text);
+      if (!seen.has(e.type)) seen.set(e.type, e);
+    }
+  }
+  return out;
+};
+
+test('pierce vs a normal shot: the lance shatters with パリーン！ and the shot flies on and hits the lancer', () => {
+  const { g, result } = lanceVsShot(4);
+  assert.deepEqual(result.clashes, [{ x: 2, y: 3, step: 2, through: ['p1_t0'] }]);
+  const r = drawable(g);
+  r.playResolution(result);
+  try {
+    const R = r.resolution, S = GameRenderer.STEP_MS, L = GameRenderer.LAUNCH_MS, stop = GameRenderer.HITSTOP_MS.burst;
+    assert.ok(stop > 0, 'a short stop on the crash');
+    const ev = R.events.find(e => e.clash);
+    assert.equal(GameRenderer.stopKind(ev), 'burst');
+    const lance = R.trails.find(tr => tr.pierce), shot = R.trails.find(tr => !tr.pierce);
+    assert.equal(lance.burstAt, 2);
+    assert.deepEqual(shot.breaks, [2]);
+    // やりは とんで、止めている間は ひびが入り、止めが おわると 消える（かけらに なる）。ふつうの弾は とびつづける
+    assert.equal(GameRenderer.lanceState(lance, 1.9), 'fly');
+    assert.equal(GameRenderer.lanceState(lance, 2), 'crack');
+    assert.equal(GameRenderer.lanceState(lance, 2.05), 'gone');
+    assert.equal(GameRenderer.lanceState(shot, 3), 'fly');
+    // ふつうの弾は ぶつかった ところで 白く 光って つきぬける
+    assert.ok(GameRenderer.breakGlow(shot, 2) > 0.9, 'glows on the crash');
+    assert.ok(GameRenderer.breakGlow(shot, 2.4) > 0, 'and for a moment after');
+    assert.equal(GameRenderer.breakGlow(shot, 1.9), 0);
+    assert.equal(GameRenderer.breakGlow(shot, 4), 0);
+    assert.equal(GameRenderer.breakGlow(lance, 2), 0);
+    const crash = R.t0 + L + 2 * S;
+    r.update(crash - 1);
+    assert.equal(r.effects.some(e => e.type === 'impact'), false);
+    r.update(crash + 1);
+    assert.equal(r.effects.find(e => e.type === 'impact').kind, 'burst', 'a lance-colored impact frame');
+    r.update(crash + stop + 1);
+    assert.deepEqual(r.effects.filter(e => e.type === 'hit').map(e => e.text), ['パリーン！'], 'not ドカン！');
+    assert.equal(r.effects.find(e => e.type === 'hit').style, 'burst');
+    assert.equal(r.effects.some(e => e.type === 'boom'), false, 'no ドカン！ fireball');
+    const lb = r.effects.find(e => e.type === 'lanceburst');
+    assert.ok(lb && lb.fly && near(lb.t0, crash + stop), 'the lance flies apart when the stop ends');
+    assert.deepEqual(lb.dir, { x: 1, y: 0 });
+    assert.deepEqual(lb.pos, { x: 2, y: 3 });
+    assert.equal(lb.color, r.colorOf('p0'));
+    assert.ok(lb.shards.length >= 5);
+    assert.ok(r.particles.some(p => p.color === GameRenderer.PIERCE.spark), 'lightning sparks');
+    // ふつうの弾は エンジンの とおり 4ステップ目に p0 に 当たる（ぶつかった 止めの ぶん あと）
+    const hitT = R.t0 + L + 4 * S + stop;
+    r.update(hitT - 1);
+    assert.equal(r.effects.some(e => e.type === 'hit' && e.text === 'ヒット！'), false);
+    r.update(hitT + GameRenderer.HITSTOP_MS.hit + 1);
+    const hit = r.effects.find(e => e.type === 'hit' && e.text === 'ヒット！');
+    assert.ok(hit, 'the shot hits');
+    assert.deepEqual(hit.pos, { x: 0, y: 3 });
+    assert.equal(R.ms, L + 4 * S + GameRenderer.RESOLUTION_TAIL_MS + stop + GameRenderer.HITSTOP_MS.hit);
+    for (const t of [crash - 50, crash + stop / 2, crash + stop + 60, crash + stop + 300, hitT + 200]) drawAt(r, t);
+  } finally { r.cancel('resolution'); }
+});
+
+test('pierce vs a normal shot passing each other (distance 3 and 1): the lance shatters halfway and the shot still hits', () => {
+  for (const [d, x] of [[3, 1.5], [1, 0.5]]) {
+    const { g, result } = lanceVsShot(d);
+    assert.deepEqual(result.clashes.map(c => [c.x, c.through]), [[x, ['p1_t0']]], `d=${d}`);
+    const r = drawable(g);
+    r.playResolution(result);
+    try {
+      const R = r.resolution;
+      const lance = R.trails.find(tr => tr.pierce), shot = R.trails.find(tr => !tr.pierce);
+      assert.equal(lance.burstAt, result.clashes[0].step - 0.5, `d=${d}`);
+      assert.deepEqual(shot.breaks, [lance.burstAt]);
+      const seen = new Map();
+      assert.deepEqual(textsUntil(r, R.t0 + R.ms, seen), ['パリーン！', 'ヒット！'], `d=${d}`);
+      const lb = seen.get('lanceburst');
+      assert.ok(lb && near(lb.pos.x, x), `d=${d}`);
+      const end = R.t0 + R.ms;
+      for (const t of [end - R.ms / 2, end - 300]) drawAt(r, t);
+    } finally { r.cancel('resolution'); }
+  }
+});
+
+test('two normal shots still cancel with ドカン！ as before', () => {
+  const g = new E.GameManager();
+  g.setupGame([{ name: 'A' }, { name: 'B' }], 7, { seed: 'lb', maxTurns: 8 });
+  g.players.get('p0').pos = { x: 0, y: 3 };
+  g.players.get('p1').pos = { x: 4, y: 3 };
+  const result = play(g, { p0: { type: 'shoot', direction: 'right' }, p1: { type: 'shoot', direction: 'left' } });
+  assert.deepEqual(result.clashes, [{ x: 2, y: 3, step: 2, through: [] }]);
+  const r = drawable(g);
+  r.playResolution(result);
+  try {
+    const R = r.resolution;
+    assert.equal(GameRenderer.stopKind(R.events[0]), 'clash');
+    for (const tr of R.trails) { assert.equal(tr.burstAt, undefined); assert.deepEqual(tr.breaks, []); }
+    const seen = new Map();
+    assert.deepEqual(textsUntil(r, R.t0 + R.ms, seen), ['ドカン！']);
+    assert.ok(seen.has('boom'));
+    assert.equal(seen.has('lanceburst'), false);
+    assert.equal(seen.get('impact').kind, 'clash');
+  } finally { r.cancel('resolution'); }
+});
+
+test('reduced motion: the cracked lance just fades where it broke (no flying shards, sparks, shake or flash)', () => {
+  const { g, result } = lanceVsShot(4);
+  const r = drawable(g, { reduced: true });
+  r.playResolution(result);
+  try {
+    const R = r.resolution, crash = R.t0 + GameRenderer.LAUNCH_MS + 2 * GameRenderer.STEP_MS, stop = GameRenderer.HITSTOP_MS.burst;
+    r.update(crash + stop + 1);
+    const lb = r.effects.find(e => e.type === 'lanceburst');
+    assert.ok(lb && lb.fly === false);
+    assert.equal(r.particles.length, 0);
+    assert.equal(r.effects.some(e => e.type === 'shake' || e.type === 'flash' || e.type === 'zoom'), false);
+    assert.ok(r.effects.some(e => e.type === 'hit' && e.text === 'パリーン！'));
+    for (const t of [crash + stop / 2, crash + stop + 100]) drawAt(r, t);
+  } finally { r.cancel('resolution'); }
+});
+
+test('うつ hit: the dot leaves with the shot and comes back with an ammo +1 beside the shooter when it hits', () => {
+  const { g, result } = duelAt(0);
+  const hit = result.hits[0];
+  assert.equal(hit.kind, 'hit');
+  assert.equal(hit.refund, 1);
+  const p0 = g.players.get('p0');
+  assert.equal(p0.ammo, 1, 'fired 1 and got 1 back (net 0)');
+  const r = drawable(g);
+  r.showReveal(result.actions);
+  try { assert.equal(r.shownAmmo(p0, r.reveal.t0 + 10), 1, 'the dot is still there during the reveal'); } finally { r.cancel('reveal'); }
+  r.playResolution(result);
+  try {
+    const t0 = r.resolution.t0, fire = t0 + GameRenderer.LAUNCH_MS;
+    assert.equal(r.shownAmmo(p0, fire - 1), 1, 'until the shot goes');
+    assert.equal(r.shownAmmo(p0, fire), 0, 'the dot leaves with the shot');
+    const land = hitAt(r) + GameRenderer.HITSTOP_MS.hit;
+    assert.equal(r.shownAmmo(p0, land), 0, 'no early jump on the hit');
+    r.update(land + 1);
+    assert.ok(r.effects.some(e => e.type === 'points' && e.text === '+1⭐'), '+1⭐ first');
+    assert.equal(r.effects.some(e => e.type === 'points' && e.ammo && e.t0 <= land + 1), false, 'the +1 waits a moment');
+    r.update(land + GameRenderer.REFUND_POP_MS + 1);
+    const plus = r.effects.find(e => e.type === 'points' && e.ammo);
+    assert.ok(plus && plus.text === '+1' && plus.side, 'たま +1 beside the shooter (the ⭐ is above)');
+    assert.deepEqual(plus.pos, p0.pos);
+    assert.ok(near(plus.t0, land + GameRenderer.REFUND_POP_MS));
+    assert.equal(r.shownAmmo(p0, plus.t0 - 1), 0);
+    assert.equal(r.shownAmmo(p0, plus.t0), 1, 'the dot fills with the +1');
+    assert.ok(r.effects.some(e => e.type === 'ring' && near(e.t0, plus.t0) && e.pos.x === 0 && e.pos.y === 2), 'a blue ring on the shooter');
+    assert.ok(plus.t0 < t0 + r.resolution.ms, 'within the resolution');
+    drawAt(r, plus.t0 + 100);
+    assert.ok(r.ctx.texts.includes('+1'));
+  } finally { r.cancel('resolution'); }
+  assert.equal(r.shownAmmo(p0, 0), 1, 'the real ammo once it is over');
+});
+
+test('no たま back for つらぬく, a reflected hit or a blocked shot (their dots just leave with the shot)', () => {
+  const cases = [
+    ['pierce', pierceDuel({ type: 'charge' }), 'p0', 2, 0],
+    ['reflect', duelAt(0, { type: 'reflect' }), 'p0', 1, 0],
+    ['blocked', duelAt(0, { type: 'guard' }), 'p0', 1, 0],
+  ];
+  for (const [name, { g, result }, id, before, after] of cases) {
+    for (const h of result.hits) assert.ok(!(h.refund > 0), name);
+    const p = g.players.get(id);
+    assert.equal(p.ammo, after, name);
+    const r = drawable(g);
+    r.showReveal(result.actions);
+    try { assert.equal(r.shownAmmo(p, r.reveal.t0 + 10), before, `${name} reveal`); } finally { r.cancel('reveal'); }
+    r.playResolution(result);
+    try {
+      const R = r.resolution, fire = R.t0 + R.launch;
+      assert.equal(r.shownAmmo(p, fire - 1), before, name);
+      assert.equal(r.shownAmmo(p, fire), after, name);
+      r.update(R.t0 + R.ms - 1);
+      assert.equal(r.effects.some(e => e.type === 'points' && e.ammo), false, name);
+    } finally { r.cancel('resolution'); }
+  }
+});
+
+test('pierce vs a normal shot: the shooter who broke through gets たま +1 when the shot lands', () => {
+  const { g, result } = lanceVsShot(4);
+  const p1 = g.players.get('p1');
+  assert.equal(result.hits[0].refund, 1);
+  const r = drawable(g);
+  r.playResolution(result);
+  try {
+    const R = r.resolution;
+    r.update(R.t0 + R.ms - 1);
+    const plus = r.effects.find(e => e.type === 'points' && e.ammo);
+    assert.ok(plus && plus.text === '+1');
+    assert.deepEqual(plus.pos, p1.pos);
+    assert.equal(r.shownAmmo(p1, plus.t0 - 1), 0);
+    assert.equal(r.shownAmmo(p1, plus.t0), 1);
+  } finally { r.cancel('resolution'); }
+});
+
+// さいごのターン（5×5）: p0（0,2）が 右どなりの p1（1,2）を うち、p2（4,0）が 下へ うつ（だれにも 当たらず 盤の外へ）
+const finalScene = () => {
+  const g = new E.GameManager();
+  g.setupGame([{ name: 'A' }, { name: 'B' }, { name: 'C' }], 5, { seed: 'fq', maxTurns: 8 });
+  g.currentTurn = g.maxTurns - 1;
+  g.players.get('p0').pos = { x: 0, y: 2 };
+  g.players.get('p1').pos = { x: 1, y: 2 };
+  g.players.get('p2').pos = { x: 4, y: 0 };
+  const result = play(g, { p0: { type: 'shoot', direction: 'right' }, p2: { type: 'shoot', direction: 'down' } });
+  return { g, result };
+};
+const firstHit = (r) => {
+  const R = r.resolution, ev = R.events.find(e => e.hit && e.hit.kind === 'hit');
+  const tImp = R.t0 + GameRenderer.stopStart(ev.time, R.freezes), stop = r.stopFor(R, ev.time);
+  return { ev, tImp, stop, rel: tImp + stop };
+};
+
+test('a final-turn hit shakes the board violently for a long moment while the slow motion goes on', () => {
+  const { g, result } = finalScene();
+  assert.equal(result.hits.length, 1);
+  const r = drawable(g);
+  r.playResolution(result);
+  try {
+    const R = r.resolution, { tImp, stop, rel } = firstHit(r);
+    r.update(tImp + 1);
+    const quake = r.effects.find(e => e.type === 'shake' && near(e.t0, tImp));
+    assert.ok(quake && quake.hold > stop, 'a held shake');
+    // ふつうの ターンの 当たりと くらべる
+    const n = duel(false), rn = bareRenderer(n.g);
+    rn.playResolution(n.result);
+    let normal;
+    try { rn.update(hitAt(rn) + 1); normal = rn.effects.find(e => e.type === 'shake'); } finally { rn.cancel('resolution'); }
+    assert.equal(normal.hold, undefined, 'a normal hit is unchanged');
+    assert.ok(quake.mag >= normal.mag * 1.6, `much stronger (${quake.mag} vs ${normal.mag})`);
+    assert.ok(quake.dur >= normal.dur * 2.5, `much longer (${quake.dur} vs ${normal.dur})`);
+    // 当たってから しばらく たっても まだ はげしく ゆれている（ふつうの 当たりなら もう とまっている）
+    let peak = 0;
+    for (let t = rel + 400; t < rel + 600; t += 3) { const o = GameRenderer.shakeOffset(r.effects, t, false); peak = Math.max(peak, Math.hypot(o.x, o.y)); }
+    assert.ok(peak > normal.mag, `still shaking hard 0.4s later (${peak.toFixed(1)}px)`);
+    assert.ok(rel + 600 > tImp + normal.dur, 'when a normal hit would have stopped');
+    // その間も p2 の弾は スローの まま とんでいる（ふつうの はやさに もどらない）
+    const sAt = t => (GameRenderer.stopTime(t - R.t0, R.freezes) - R.launch) / R.step;
+    const p2 = R.trails.find(tr => tr.points[0].x === 4);
+    assert.ok(near(R.step, GameRenderer.STEP_MS * GameRenderer.FINAL_SLOW));
+    assert.ok(near(sAt(rel + 50 + R.step) - sAt(rel + 50), 1), 'one cell per slow step');
+    assert.ok(sAt(rel + 600) < p2.realEnd, 'still flying during the shake');
+    // 当たった駒も がたがた ふるえる
+    const tr = r.effects.find(e => e.type === 'tremble' && e.id === 'p1');
+    assert.ok(tr && tr.dur >= quake.dur * 0.8);
+    let dy = 0;
+    for (let t = rel + 300; t < rel + 500; t += 5) dy = Math.max(dy, Math.abs(r.piecePos(g.players.get('p1'), t).y - 2));
+    assert.ok(dy > 0.02, 'the piece shakes up and down too');
+    // 爆発も スローで ひろがる
+    r.update(rel + 1);
+    assert.ok(r.particles.some(p => near(p.t0, rel) && p.dur >= GameRenderer.FX.particle * 1.5), 'slow sparks');
+    assert.ok(r.effects.find(e => e.type === 'hit' && e.text === 'ヒット！').dur > GameRenderer.FX.hit);
+    // ゆれが おさまってから おわる
+    assert.ok(R.t0 + R.ms >= quake.t0 + quake.dur, 'the resolution waits for the shake');
+    for (const t of [tImp + stop / 2, rel + 200, rel + 800]) drawAt(r, t);
+  } finally { r.cancel('resolution'); }
+});
+
+test('a non-final hit keeps its short shake, normal sparks and no trembling piece', () => {
+  const { g, result } = duel(false);
+  const r = bareRenderer(g);
+  r.playResolution(result);
+  try {
+    const at = hitAt(r), stop = GameRenderer.HITSTOP_MS.hit;
+    r.update(at + stop + 1);
+    assert.equal(r.effects.some(e => e.type === 'tremble'), false);
+    assert.ok(r.particles.filter(p => near(p.t0, at + stop)).every(p => p.dur <= GameRenderer.FX.particle));
+    assert.equal(r.effects.find(e => e.type === 'hit').dur, GameRenderer.FX.hit);
+    assert.equal(r.resolution.step, GameRenderer.STEP_MS);
+  } finally { r.cancel('resolution'); }
+});
+
+test('reduced motion: the final turn stays in slow motion but nothing shakes', () => {
+  const { g, result } = finalScene();
+  const r = drawable(g, { reduced: true });
+  r.playResolution(result);
+  const q = drawable(finalScene().g);
+  q.playResolution(finalScene().result);
+  try {
+    const R = r.resolution, { rel } = firstHit(r);
+    assert.ok(near(R.step, GameRenderer.STEP_MS * GameRenderer.FINAL_SLOW), 'still slow');
+    assert.equal(R.ms, q.resolution.ms, 'the same length');
+    for (let t = R.t0; t <= R.t0 + R.ms; t += 25) {
+      r.update(t);
+      assert.equal(r.effects.some(e => e.type === 'shake' || e.type === 'tremble' || e.type === 'zoom'), false, `t=${t - R.t0}`);
+      assert.deepEqual(GameRenderer.shakeOffset(r.effects, t, true), { x: 0, y: 0 });
+    }
+    const p1 = g.players.get('p1');
+    for (let t = rel; t < rel + 400; t += 20) assert.ok(near(r.piecePos(p1, t).y, 2), 'the piece holds still');
+  } finally { r.cancel('resolution'); q.cancel('resolution'); }
+});
+
+test('a long final turn slows down less, so the party waits at most about 9 seconds', () => {
+  // 7×7 で 6マス先の はねかえし: 弾は 12ステップ とんで うった人に もどる
+  const g = new E.GameManager();
+  g.setupGame([{ name: 'A' }, { name: 'B' }], 7, { seed: 'lf', maxTurns: 8 });
+  g.currentTurn = g.maxTurns - 1;
+  g.players.get('p0').pos = { x: 0, y: 3 };
+  g.players.get('p1').pos = { x: 6, y: 3 };
+  g.players.get('p1').ammo = 2;
+  const result = play(g, { p0: { type: 'shoot', direction: 'right' }, p1: { type: 'reflect' } });
+  assert.equal(result.hits.find(h => h.kind === 'hit').step, 12);
+  const r = bareRenderer(g);
+  r.playResolution(result);
+  try {
+    const R = r.resolution, k = R.step / GameRenderer.STEP_MS;
+    assert.ok(k < GameRenderer.FINAL_SLOW && k >= GameRenderer.FINAL_SLOW_MIN, `slow ${k}`);
+    assert.ok(R.launch + 12 * R.step <= GameRenderer.FINAL_TRAVEL_MS + 1e-6);
+    assert.ok(R.ms <= 9000, `${R.ms}ms`);
+  } finally { r.cancel('resolution'); }
+  // 短い ターンは 3倍の まま
+  assert.equal(GameRenderer.finalSlow(4), GameRenderer.FINAL_SLOW);
+  assert.ok(GameRenderer.finalSlow(30) >= GameRenderer.FINAL_SLOW_MIN);
 });
