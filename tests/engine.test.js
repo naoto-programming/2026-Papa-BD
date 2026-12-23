@@ -660,16 +660,45 @@ const faceCounts = (n, size, humanCount, games) => {
   return out;
 };
 
-// 2026-12-20 ユーザーの希望「全員が同じくらいの数向き合うようにして」。
-// 以前は 1試合で いちばん多い人と少ない人の差が 平均 2〜3.5ターン、3ターン以上の差が 4〜8割の試合であった
-test('everyone faces off about the same number of times in a game', () => {
-  for (const [n, size, h] of FACE_CASES) {
-    const games = faceCounts(n, size, h, 100);
-    const gaps = games.map(c => Math.max(...c) - Math.min(...c));
-    const mean = gaps.reduce((a, b) => a + b, 0) / gaps.length;
-    const wide = gaps.filter(d => d >= 3).length;
-    assert.ok(mean <= 1, `${n} players (${h} human) on ${size}x${size}: mean gap ${mean}`);
-    assert.ok(wide <= 3, `${n} players (${h} human) on ${size}x${size}: ${wide} games with a gap of 3 or more`);
+// 2026-12-20 ユーザーの希望「全員が同じくらいの数向き合うようにして」、2026-12-24「向かい合う回数を同じにして」。
+// 毎ターン「全員が だれかと 並ぶ」か「だれも 並ばない」なので、向かい合った ターンの数は いつも 全員 同じ
+// （以前は 6人・7×7 で 5%、6人・5×5 で 5割、3人・9×9 で 1割の ターンに ずれていた）
+const EQUAL_CASES = [...FACE_CASES, [6, 5, 6], [6, 5, 1], [5, 5, 5], [3, 9, 3], [6, 9, 6], [2, 9, 2]];
+test('every player has faced someone on exactly as many turns as everyone else, after every turn', () => {
+  for (const [n, size, h] of EQUAL_CASES) {
+    for (let s = 0; s < 15; s++) {
+      const g = new GameManager();
+      g.setupGame(Array.from({ length: n }, (_, i) => ({ name: `P${i}`, isCPU: i >= h })), size, { seed: `eq${n}_${size}_${h}_${s}`, maxTurns: 8 });
+      for (let t = 0; t < 8; t++) {
+        g.applyMoves(g.computeAutoMoves());
+        const c = [...g.players.values()].map(p => p.faceCount);
+        assert.equal(Math.max(...c), Math.min(...c), `${n} players (${h} human) on ${size}x${size}, seed ${s}, turn ${t}: ${c}`);
+        g.resolveTurn(new Map());
+      }
+    }
+  }
+});
+
+// 2026-12-24「できるだけ 様々な人と 戦うように」：15ターンの 試合で、どの 組も 1回は 向かい合い、
+// ひとりひとりが 向かい合った 相手の のべ人数の 差は 2まで、組ごとの 回数の 差は 3まで
+// （以前は のべ人数の 差が 3人で 最大6、組の 差が 最大7、6人・9×9 だと 1試合に 2.7組が 一度も 会わなかった）
+test('opponents rotate: everyone faces about as many opponents in all, and every pair meets in a 15-turn game', () => {
+  for (const [n, size, h] of [[3, 6, 3], [3, 9, 1], [4, 6, 1], [4, 9, 4], [5, 7, 5], [6, 7, 2], [6, 9, 6]]) {
+    for (let s = 0; s < 12; s++) {
+      const g = new GameManager();
+      g.setupGame(Array.from({ length: n }, (_, i) => ({ name: `P${i}`, isCPU: i >= h })), size, { seed: `rot${n}_${size}_${h}_${s}`, maxTurns: 15 });
+      for (let t = 0; t < 15; t++) { g.applyMoves(g.computeAutoMoves()); g.resolveTurn(new Map()); }
+      const ids = [...g.players.keys()].sort();
+      const pairs = [], met = new Map(ids.map(id => [id, 0]));
+      for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+        const c = g.pairCount(ids[i], ids[j]);
+        pairs.push(c); met.set(ids[i], met.get(ids[i]) + c); met.set(ids[j], met.get(ids[j]) + c);
+      }
+      const at = `${n} players on ${size}x${size}, seed ${s}: pairs ${pairs}`;
+      assert.ok(Math.max(...met.values()) - Math.min(...met.values()) <= 2, `${at}, opponents in all ${[...met.values()]}`);
+      assert.ok(Math.min(...pairs) >= 1, at);
+      assert.ok(Math.max(...pairs) - Math.min(...pairs) <= 3, at);
+    }
   }
 });
 
@@ -964,6 +993,32 @@ const rate = (g, types, n = 400, tag = 'r') => {
   return k / n;
 };
 
+// 2026-12-24：うつ で 当てたら たま+1 に なると、読みあいの こたえは まもるが 5割ちかくに なり、星が うごかなくなった
+// （CPU だけの 試合で、ならんだ人の 当たりが 0.24 → 0.11）。ラストスパートの 外で、はねかえせない 相手には
+// まもるの 半分を うつに まわす（CPU_PRESS）。はねかえせる相手と スパートでは まわさない（はねかえしと 1いの まもりきりに 弱くなるため）
+test('pressMix moves part of まもる to うつ (or つらぬく when うつ is not there)', () => {
+  const near = (a, b) => a.every((x, i) => Math.abs(x - b[i]) < 1e-9);
+  assert.ok(near(GameManager.pressMix([0.3, 0.2, 0.5], ['charge', 'shoot', 'guard'], 0.5), [0.3, 0.45, 0.25]));
+  assert.ok(near(GameManager.pressMix([0.5, 0.5], ['charge', 'shoot'], 0.5), [0.5, 0.5]), 'no まもる');
+  assert.ok(near(GameManager.pressMix([0.4, 0.2, 0.4], ['charge', 'pierce', 'guard'], 0.5), [0.4, 0.4, 0.2]), 'つらぬく');
+  assert.ok(near(GameManager.pressMix([0.6, 0.4], ['charge', 'guard'], 0.5), [0.6, 0.4]), 'nothing to shoot with');
+});
+
+test('outside the last spurt the normal CPU presses a foe who cannot はねかえす; not in the spurt, and the hard CPU never', () => {
+  const r = (types, me, foe, turn, diff, tag) => rate(duel(me, foe, turn, diff), types, 400, tag);
+  // ふつう、たま 1 どうし：まもる 3割より 下（まわさないと 4割5分）、うつ 3割5分より 上
+  const guard = r(['guard'], { ammo: 1 }, { ammo: 1 }, 2, 'normal', 'pg');
+  assert.ok(guard < 0.3, `guard ${guard}`);
+  const shoot = r(['shoot'], { ammo: 1 }, { ammo: 1 }, 2, 'normal', 'ps');
+  assert.ok(shoot > 0.35, `shoot ${shoot}`);
+  // おなじ 場面でも ラストスパートでは まわさない
+  const spurt = r(['guard'], { ammo: 1 }, { ammo: 1 }, 6, 'normal', 'sg');
+  assert.ok(spurt > guard + 0.1, `spurt guard ${spurt}`);
+  // つよい は まわさない（読みあいの こたえ どおり、まもる 4割より 上）
+  const hard = r(['guard'], { ammo: 1 }, { ammo: 1 }, 2, 'hard', 'hg');
+  assert.ok(hard > 0.4, `hard guard ${hard}`);
+});
+
 test('CPU with no たま mixes ためる and まもる against an armed opponent', () => {
   for (const diff of ['normal', 'hard']) {
     const guard = rate(duel({ ammo: 0 }, { ammo: 2 }, 2, diff), ['guard'], 400, diff + 'z');
@@ -972,6 +1027,23 @@ test('CPU with no たま mixes ためる and まもる against an armed opponent
 });
 
 // ユーザーの 場面：さいごの ターンに まもるしか できない 1いには、つらぬくで ガードを わりに いく
+// 2026-12-24：うつ と つらぬく が ぶつかると つらぬく だけ くだけ、うつ で 当てたら たま+1。CPU の 読みも おなじ ルールで かぞえる
+test('CPU reading counts the new crash rule and the たま back for a うつ hit', () => {
+  const g = makeGame([{ pos: { x: 0, y: 3 }, ammo: 2 }, { pos: { x: 3, y: 3 }, ammo: 2 }]);
+  const me = g.players.get('p0'), foe = g.players.get('p1'), ctx = g.duelContext();
+  const pay = (x, y) => g.duelPayoff(x, y, me, foe, ctx);
+  const near = (a, b, what) => assert.ok(Math.abs(a - b) < 1e-9, `${what}: ${a} (want ${b})`);
+  // たまの ねうちは [0, 0.5, 0.8, 1.0]。うつ が 当たって ⭐+1、たまは 2→1→2 で もとどおり、相手の つらぬく は たま 2→0
+  near(pay('shoot', 'pierce'), 1 + 0.8, 'うつ vs つらぬく');
+  near(pay('pierce', 'shoot'), -(1 + 0.8), 'つらぬく vs うつ');
+  near(pay('shoot', 'shoot'), 0, 'うつ どうしは 相殺');
+  near(pay('pierce', 'pierce'), 0, 'つらぬく どうしも 相殺');
+  // ためている 相手に うつ：⭐+1、たま もどる。相手は たま 2→3（+0.2）
+  near(pay('shoot', 'charge'), 1 - 0.2, 'うつ vs ためる');
+  // つらぬく で 当てても たまは もどらない（2→0 で −0.8）
+  near(pay('pierce', 'charge'), 1 - 0.8 - 0.2, 'つらぬく vs ためる');
+});
+
 test('on the final turn the CPU breaks a leader who can only guard with つらぬく', () => {
   for (const [diff, min] of [['hard', 0.9], ['normal', 0.7]]) {
     const r = rate(duel({ ammo: 2 }, { ammo: 0, score: 3 }, 7, diff), ['pierce'], 400, diff + 'fin');
@@ -982,7 +1054,8 @@ test('on the final turn the CPU breaks a leader who can only guard with つら�
 test('in the last spurt the CPU uses つらぬく against someone who can guard, and うつ against someone who cannot', () => {
   const canGuard = rate(duel({ ammo: 2 }, { ammo: 1 }, 6), ['pierce'], 400, 'pg');
   const tired = rate(duel({ ammo: 2 }, { ammo: 1, guardStreak: 2 }, 6), ['pierce'], 400, 'pt');
-  assert.ok(canGuard > 0.3, `pierce rate ${canGuard}`);
+  // 2026-12-24 から つらぬく は うつ と ぶつかると くだけるので、まえ（3割より 上）より すくない
+  assert.ok(canGuard > 0.08, `pierce rate ${canGuard}`);
   assert.ok(tired < canGuard / 2, `pierce rate against a tired guard ${tired} vs ${canGuard}`);
 });
 
@@ -1063,10 +1136,26 @@ test('CPU aims at an opponent who cannot guard any more', () => {
   }
 });
 
-test('in the last spurt CPUs attack more (うつ or つらぬく), since a hit is worth 3', () => {
-  const calm = rate(duel({ ammo: 2 }, { ammo: 1 }, 2, 'normal'), ['shoot', 'pierce'], 600, 'sp2');
-  const spurt = rate(duel({ ammo: 2 }, { ammo: 1 }, 6, 'normal'), ['shoot', 'pierce'], 600, 'sp6');
-  assert.ok(spurt > calm + 0.1, `calm ${calm}, spurt ${spurt}`);
+// ラストスパートは 当てたら ⭐3。CPU どうしの 試合で、ならんだ人 1人あたりの 当たりが ふつうの ターンより 多い
+// （2026-12-24 まで「スパートでは うつ・つらぬく を 多く えらぶ」を みていた。うつ で 当てたら たま+1 に なってからは、
+// ふつうの ターンも うつが 多く、スパートは まもる・はねかえすも ふえるので、当たりの 数で みる）
+test('in the last spurt more shots land than in normal turns, CPUs only', () => {
+  // 2人は ぶれが 大きいので 試合を 多めに
+  for (const [n, games] of [[2, 300], [4, 60]]) {
+    const c = { normal: [0, 0], spurt: [0, 0] };
+    for (let s = 0; s < games; s++) {
+      const g = new GameManager();
+      g.setupGame(Array.from({ length: n }, (_, i) => ({ name: `P${i}`, isCPU: true })), GameManager.mapSizeFor(n), { seed: `land${n}_${s}`, maxTurns: 8 });
+      for (let t = 0; t < 8; t++) {
+        g.applyMoves(g.computeAutoMoves());
+        const ph = g.isLastSpurt() ? 'spurt' : 'normal';
+        c[ph][1] += [...g.players.keys()].filter(id => g.getAlignedOpponents(id).length).length;
+        c[ph][0] += g.resolveTurn(g.decideCPUActions()).hits.filter(h => h.kind === 'hit').length;
+      }
+    }
+    const normal = c.normal[0] / c.normal[1], spurt = c.spurt[0] / c.spurt[1];
+    assert.ok(spurt > normal, `${n} players: normal ${normal.toFixed(3)}, spurt ${spurt.toFixed(3)}`);
+  }
 });
 
 // ==================== ギミック（設定で オン・オフ） ====================

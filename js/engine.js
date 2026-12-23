@@ -36,6 +36,10 @@ const SHOWDOWN_CHANCE = [1, 0.7, 0.45, 0.2, 0];
 const SHOWDOWN_TRIES = 12;
 // 選んだ移動を 1人ずつ変えて よくする回数の上限（GameManager.polishPlan）
 const POLISH_PASSES = 3;
+// 全員が並ぶ 組み方を さがすとき（GameManager.lineUpPlans）：1回で 動ける マス数、見つける 案の数、ためす 回数の 上限
+const LINEUP_MAX_DIST = 2;
+const LINEUP_KEEP = 4;
+const LINEUP_BUDGET = 60000;
 
 // ==================== ギミック（設定で オン・オフ。2026-12-20 ユーザーの希望。中身は Claude の おすすめ） ====================
 // ふやすときは ここに 1つ足し、GameManager に そのしくみを書く（設定画面は この一覧から作る）。
@@ -67,6 +71,12 @@ const CPU_AMMO_VALUE = [0, 0.5, 0.8, 1.0];
 const CPU_SPURT_AMMO_SCALE = 1.5;
 // よわい・ふつうは、ときどき えらびかたを まぜる（この わりあいで、使える手から てきとうに）
 const CPU_NOISE = { easy: 0.5, normal: 0.2, hard: 0 };
+// せめる きもち（2026-12-24）：うつ で 当てたら たま+1 に なると、読みあいの こたえは まもるが 5割ちかくに なり
+// 星が うごかなくなった（CPU だけの 試合で ならんだ人の 当たり 0.24 → 0.11）。ラストスパートの 外で、はねかえせない 相手
+// （たま 2こ 未満）には、まもるの この わりあいを うつ（なければ つらぬく）に まわす。当たり 0.14〜0.19、まもる 42% → 31%。
+// はねかえせる相手と スパートでは まわさない（0.5 を どこでも まわすと、2人で「いつも はねかえす」52%、「1いなら まもりきり」56% に なった）。
+// つよい は まわさない（でたらめを まぜないので、「まもれるなら まもる」くせの人に 52% 負けた）
+const CPU_PRESS = { easy: 0.5, normal: 0.5, hard: 0 };
 // まぜかたを 解く くりかえしの 回数
 const CPU_SOLVE_STEPS = 300;
 const CPU_ACTIONS = ['charge', 'shoot', 'pierce', 'guard', 'reflect'];
@@ -559,12 +569,153 @@ class GameManager {
       plans.push({ moves, after: this.afterMoves(moves) });
     }
     const keep = final ? (pl) => this.everyoneInLine(pl.after) : () => true;
-    let good = plans.filter(keep);
-    if (!good.length) {
-      const fixed = this.forceAllInLine(this.fairestPlan(plans, wants).moves);
-      good = [{ moves: fixed, after: this.afterMoves(fixed) }];
+    // 全員が並ぶ案（いつも作れる）と、だれも並ばない案（作れれば）も 入れる。向かい合った ターンの数を いつも そろえるため。
+    // 全員が並ぶ案は、まだ あまり 向かい合っていない 組どうしで 並ぶもの（lineUpPlans）も
+    const all = this.forceAllInLine(this.fairestPlan(plans, wants).moves);
+    plans.push({ moves: all, after: this.afterMoves(all) });
+    if (final || [...wants.values()].some(Boolean)) plans.push(...this.lineUpPlans(new SeededRandom(`${base}_lineup`)));
+    if (!final) {
+      const none = this.scatterMoves(new SeededRandom(`${base}_none`));
+      if (none) plans.push({ moves: none, after: this.afterMoves(none) });
     }
+    const good = plans.filter(keep);
     return this.polishPlan(this.fairestPlan(good, wants), wants, keep).moves;
+  }
+  // 全員が だれかと 並び、向かい合う 組が「まだ あまり 向かい合っていない 組」になる 移動の 案（{ moves, after } の 一覧）。
+  // 組み方（2人の 組と、まんなかの 1人が 2人と 向かい合う 3人組）を、fairestPlan と おなじ ものさし（のべ人数の差 → 組の回数）で
+  // ならべ、よい順に 盤の上で 作れるか さがす（LINEUP_KEEP こ 見つかるまで）。組どうしは 行も 列も かさならない
+  lineUpPlans(rng) {
+    const ids = [...this.players.keys()].sort();
+    if (ids.length < 2) return [];
+    const met = new Map(ids.map(id => [id, ids.reduce((sum, o) => sum + (o === id ? 0 : this.pairCount(id, o)), 0)]));
+    const shapes = [];
+    // ids を 2人組と 3人組（まんなかの人 h つき）に わける
+    const split = (rest, groups) => {
+      if (!rest.length) { shapes.push(groups); return; }
+      const [a, ...others] = rest;
+      for (let i = 0; i < others.length; i++) {
+        const b = others[i], left = others.filter((_, k) => k !== i);
+        split(left, [...groups, { pair: [a, b] }]);
+        for (let j = i + 1; j < others.length; j++) {
+          const c = others[j], left3 = others.filter((_, k) => k !== i && k !== j);
+          for (const h of [a, b, c]) split(left3, [...groups, { hub: h, ends: [a, b, c].filter(x => x !== h) }]);
+        }
+      }
+    };
+    split(ids, []);
+    const pairsOf = (groups) => groups.flatMap(g => g.pair ? [g.pair] : g.ends.map(e => [g.hub, e]));
+    const costOf = (groups) => {
+      const next = new Map(met);
+      let again = 0;
+      for (const [a, b] of pairsOf(groups)) { next.set(a, next.get(a) + 1); next.set(b, next.get(b) + 1); again += 2 * this.pairCount(a, b) + 1; }
+      return [Math.max(...next.values()) - Math.min(...next.values()), again];
+    };
+    const ranked = rng.shuffle(shapes).map(g => ({ g, cost: costOf(g) }))
+      .sort((x, y) => x.cost[0] - y.cost[0] || x.cost[1] - y.cost[1]);
+    // ふつうの 移動（LINEUP_MAX_DIST マスまで）で 作れなければ、まっすぐ 遠くまで 走って 作る（広い盤で はなれているとき）
+    const near = new Map(ids.map(id => [id, rng.shuffle(this.reachableCells(id, LINEUP_MAX_DIST))]));
+    const far = new Map(ids.map(id => [id, rng.shuffle(this.reachableCells(id, this.mapSize))]));
+    const out = [];
+    let budget = LINEUP_BUDGET;
+    for (const { g } of ranked) {
+      if (out.length >= LINEUP_KEEP || budget <= 0) break;
+      const cells = this.placeGroups(g, near, () => --budget > 0) || this.placeGroups(g, far, () => --budget > 0);
+      if (!cells) continue;
+      const moves = GameManager.movesBetween(new Map(ids.map(id => [id, { ...this.players.get(id).pos }])), cells);
+      const after = this.afterMoves(moves);
+      if (this.everyoneInLine(after)) out.push({ moves, after });
+    }
+    return out;
+  }
+  // id が 1回の 移動で 行ける マス（動かない、上下左右に まっすぐ maxDist マスまで）
+  reachableCells(id, maxDist) {
+    const p = this.players.get(id).pos;
+    const out = [{ ...p }];
+    for (const dir of DIRECTIONS) for (let d = 1; d <= maxDist; d++) {
+      const v = DIR_VEC[dir], c = { x: p.x + v.x * d, y: p.y + v.y * d };
+      if (!this.isInside(c)) break;
+      out.push(c);
+    }
+    return out;
+  }
+  // groups（lineUpPlans の 組み方）を、組どうしが 行も 列も かさならないように 置く。置けたら id → マス、置けなければ null。
+  // 2人組は 同じ 行か 列。3人組は まんなかの人と 2人が それぞれ 同じ 行か 列（L の形 か 一列）で、はしの 2人は 直接 向かい合わない
+  placeGroups(groups, reach, step) {
+    const rows = new Set(), cols = new Set(), at = new Map();
+    const free = (cs) => {
+      const r = new Set(cs.map(c => c.y)), k = new Set(cs.map(c => c.x));
+      for (const y of r) if (rows.has(y)) return false;
+      for (const x of k) if (cols.has(x)) return false;
+      return true;
+    };
+    const line = (a, b) => (a.x === b.x) !== (a.y === b.y);
+    const between = (a, m, b) => (a.x === m.x && m.x === b.x && (a.y - m.y) * (b.y - m.y) < 0) || (a.y === m.y && m.y === b.y && (a.x - m.x) * (b.x - m.x) < 0);
+    const go = (i) => {
+      if (i === groups.length) return true;
+      const g = groups[i];
+      const tryCells = (list, cs) => {
+        if (!free(cs)) return false;
+        const r = cs.map(c => c.y), k = cs.map(c => c.x);
+        r.forEach(y => rows.add(y)); k.forEach(x => cols.add(x));
+        list.forEach((id, n) => at.set(id, cs[n]));
+        if (go(i + 1)) return true;
+        r.forEach(y => rows.delete(y)); k.forEach(x => cols.delete(x));
+        list.forEach(id => at.delete(id));
+        return false;
+      };
+      if (g.pair) {
+        const [a, b] = g.pair;
+        for (const ca of reach.get(a)) for (const cb of reach.get(b)) {
+          if (!step()) return false;
+          if (line(ca, cb) && tryCells([a, b], [ca, cb])) return true;
+        }
+        return false;
+      }
+      const [u, v] = g.ends;
+      for (const ch of reach.get(g.hub)) for (const cu of reach.get(u)) {
+        if (!line(ch, cu)) continue;
+        for (const cv of reach.get(v)) {
+          if (!step()) return false;
+          if (!line(ch, cv) || cu.x === cv.x && cu.y === cv.y) continue;
+          // L の形（はしの 2人は 行も 列も ちがう）か、まんなかの人を はさんだ 一列
+          const lShape = cu.x !== cv.x && cu.y !== cv.y;
+          if ((lShape || between(cu, ch, cv)) && tryCells([g.hub, u, v], [ch, cu, cv])) return true;
+        }
+      }
+      return false;
+    };
+    return go(0) ? at : null;
+  }
+  // だれも だれとも 並ばない（全員が ちがう 行と 列に いる）ように、ふつうの移動（動かない・1〜2マス）を さがす。
+  // 見つからなければ null。rng で 移動の ためす順を まぜる
+  scatterMoves(rng) {
+    const ids = [...this.players.keys()].sort();
+    const options = ids.map(id => {
+      const p = this.players.get(id).pos;
+      const opts = [{ move: null, c: { ...p } }];
+      for (const dir of DIRECTIONS) for (const dist of [1, 2]) {
+        const v = DIR_VEC[dir], c = { x: p.x + v.x * dist, y: p.y + v.y * dist };
+        if (this.isInside(c)) opts.push({ move: { dir, dist }, c });
+      }
+      return rng.shuffle(opts);
+    });
+    const rows = new Set(), cols = new Set(), pick = [];
+    let tries = 0;
+    const place = (i) => {
+      if (i === ids.length) return true;
+      for (const o of options[i]) {
+        if (++tries > 20000) return false;
+        if (rows.has(o.c.y) || cols.has(o.c.x)) continue;
+        rows.add(o.c.y); cols.add(o.c.x); pick[i] = o;
+        if (place(i + 1)) return true;
+        rows.delete(o.c.y); cols.delete(o.c.x);
+      }
+      return false;
+    };
+    if (ids.length > this.mapSize || !place(0)) return null;
+    const moves = new Map();
+    ids.forEach((id, i) => { if (pick[i].move) moves.set(id, pick[i].move); });
+    return moves;
   }
   // ひとりひとりが このターン 向かい合いたいか（id → true/false）。確率は 自分の faceStreak の SHOWDOWN_CHANCE。
   // くじは ターンに 1回だけ ひいて、みんなの確率と くらべる（同じ回数 続いた人どうしは 同じ答えになり、
@@ -575,25 +726,35 @@ class GameManager {
     return new Map([...this.players].map(([id, p]) => [id, final || u < (SHOWDOWN_CHANCE[p.faceStreak || 0] ?? 0)]));
   }
   // plans（{ moves, after }）から いちばん よいものを選ぶ。くらべる順（同点のときだけ 次を見る）：
-  // 1. 向かい合いたいか どうかが かなう 人間の数 → 2. かなう CPU の数
-  // 3. このターンのあと、向かい合った回数の差（いちばん多い人 − いちばん少ない人）が小さいもの
-  // 4. 回数が少ない人ほど 並ぶもの（並んだ人の「いちばん多い人との差」の合計が大きいもの）
-  // 5. まだ あまり 向かい合っていない組で 向かい合うもの（2026-12-20「できるだけ色々な人と戦うように」）
-  // 6. 駒が散らばるもの（spreadScore）。それも同じなら先のもの
+  // 1. このターンのあと、向かい合った回数の差（いちばん多い人 − いちばん少ない人）が小さいもの
+  //    （2026-12-24 ユーザーの希望「向かい合う回数を同じにして」で いちばん前に。全員 並ぶか だれも 並ばないか）
+  // 2. 向かい合いたいか どうかが かなう 人間の数 → 3. かなう CPU の数
+  // 4. 向かい合った 相手の のべ人数（いままでの 組の回数の 合計）の 差が 小さいもの
+  // 5. まだ あまり 向かい合っていない組で 向かい合うもの（組ごとに 2×回数+1 の 合計が 小さい。組が 少ない ほうが 1対1 に なる）
+  //    （2026-12-20「できるだけ色々な人と戦うように」、2026-12-24「できるだけ様々な人と戦うように」）
+  // 6. 遠くまで（LINEUP_MAX_DIST マスより 先まで）走る人が 少ないもの
+  // 7. 駒が散らばるもの（spreadScore）。それも同じなら先のもの
   fairestPlan(plans, wants) {
     const counts = new Map([...this.players].map(([id, p]) => [id, p.faceCount || 0]));
-    const most = Math.max(...counts.values());
+    const ids = [...this.players.keys()];
+    const met = new Map(ids.map(id => [id, ids.reduce((sum, o) => sum + (o === id ? 0 : this.pairCount(id, o)), 0)]));
     const keyOf = (after) => {
       const inLine = new Set([...after.keys()].filter(id => this.getAlignedOpponents(id, after).length > 0));
       const next = [...counts].map(([id, c]) => c + (inLine.has(id) ? 1 : 0));
-      let humans = 0, cpus = 0, behind = 0, again = 0;
+      let humans = 0, cpus = 0, again = 0;
       for (const [id, p] of after) {
         if (wants.get(id) !== inLine.has(id)) continue;
         if (p.isCPU) cpus++; else humans++;
       }
-      for (const id of inLine) behind += most - counts.get(id);
-      for (const [a, b] of this.getShowdownPairs(after)) again += this.pairCount(a, b);
-      return [humans, cpus, -(Math.max(...next) - Math.min(...next)), behind, -again, this.spreadScore(after)];
+      const metNext = new Map(met);
+      for (const [a, b] of this.getShowdownPairs(after)) {
+        again += 2 * this.pairCount(a, b) + 1;
+        metNext.set(a, metNext.get(a) + 1); metNext.set(b, metNext.get(b) + 1);
+      }
+      const gap = (vals) => Math.max(...vals) - Math.min(...vals);
+      let dash = 0;
+      for (const [id, p] of after) { const o = this.players.get(id).pos; if (Math.abs(p.pos.x - o.x) + Math.abs(p.pos.y - o.y) > LINEUP_MAX_DIST) dash++; }
+      return [-gap(next), humans, cpus, -gap([...metNext.values()]), -again, -dash, this.spreadScore(after)];
     };
     let best = plans[0], bestKey = null;
     for (const pl of plans) {
@@ -826,6 +987,7 @@ class GameManager {
   }
   // CPU の行動。だれとも ならんでいなければ calmChoice。ならんでいれば、むきあった 相手ごとに 1ターンの 読みあい
   // （点の差 ＋ たまの ねうちの 差）を 解き、いちばん とくな 相手を えらんで、その まぜかたで 手を えらぶ。
+  // ラストスパートの 外で はねかえせない 相手なら、まもるの 一部を うつに まわす（pressMix、CPU_PRESS）。
   // つよい は そのまま、ふつう・よわい は CPU_NOISE の わりあいで てきとうな手を まぜる（よわい は ねらう相手も 半分 てきとう）。
   // 意味のない手は えらばない：たまが いっぱいの ためる、だれも うてない（たま 0）ときの まもる・はねかえす
   getCPUAction(playerId, rng = new SeededRandom(Date.now() + playerId + this.currentTurn)) {
@@ -846,12 +1008,22 @@ class GameManager {
       if (!best || value > best.value + 1e-9) best = { o, mix, value };
     }
     const noise = CPU_NOISE[level];
-    const mix = best.mix.map(x => (1 - noise) * x + noise / mine.length);
+    const press = !this.isLastSpurt() && this.players.get(best.o.id).ammo < ACTION_COSTS.reflect;
+    const mix = (press ? GameManager.pressMix(best.mix, mine, CPU_PRESS[level]) : best.mix).map(x => (1 - noise) * x + noise / mine.length);
     let r = rng.next(), type = mine[mine.length - 1];
     for (let i = 0; i < mine.length; i++) { r -= mix[i]; if (r < 0) { type = mine[i]; break; } }
     if (type !== 'shoot' && type !== 'pierce') return { type };
     const target = level === 'easy' && rng.next() < 0.5 ? rng.pick(aligned) : best.o;
     return { type, direction: target.dir };
+  }
+  // まぜかた mix（acts の 順）の まもるの tau の わりあいを、うつ（なければ つらぬく）に まわした まぜかた
+  static pressMix(mix, acts, tau) {
+    const out = [...mix];
+    const g = acts.indexOf('guard'), to = acts.includes('shoot') ? acts.indexOf('shoot') : acts.indexOf('pierce');
+    if (g < 0 || to < 0) return out;
+    const m = out[g] * tau;
+    out[g] -= m; out[to] += m;
+    return out;
   }
   // CPU の 読みあいに つかう、このターンの ようす（当てたときの ⭐、たまの ねうちの 倍率、1い）
   duelContext() {
@@ -865,22 +1037,23 @@ class GameManager {
     };
   }
   // わたし（me）が x、相手（foe）が y を えらんだときの、わたしから見た とくの大きさ：
-  // （わたしの ⭐ − 相手の ⭐）＋（わたしの たまの ねうちの ふえかた − 相手の ふえかた）。2人だけの ターンとして かぞえる
+  // （わたしの ⭐ − 相手の ⭐）＋（わたしの たまの ねうちの ふえかた − 相手の ふえかた）。2人だけの ターンとして かぞえる。
+  // うつ で 当てたら たまが SHOT_HIT_AMMO もどる ぶんも 入れる
   duelPayoff(x, y, me, foe, ctx) {
     const shot = (k) => k === 'shoot' || k === 'pierce';
     const hitOn = (target, shooter) => ctx.hit + (ctx.leaders.has(target.id) && !ctx.leaders.has(shooter.id) ? ctx.bounty : 0);
     let stars = 0, aMe = -ACTION_COSTS[x], aFoe = -ACTION_COSTS[y];
-    if (!(shot(x) && shot(y))) { // うちあいは 相殺
-      if (shot(x)) {
-        if (y === 'reflect') stars -= hitOn(me, foe);
-        else if (y === 'guard' && x === 'shoot') aFoe += ctx.spurt ? SPURT_BONUS.guardAmmo : 0;
-        else stars += hitOn(foe, me);
-      }
-      if (shot(y)) {
-        if (x === 'reflect') stars += hitOn(foe, me);
-        else if (x === 'guard' && y === 'shoot') aMe += ctx.spurt ? SPURT_BONUS.guardAmmo : 0;
-        else stars -= hitOn(me, foe);
-      }
+    // うちあい：つらぬく は くだけ、ふつうの弾どうしは 相殺。つらぬく とだけ ぶつかった うつ は そのまま 当たる
+    const flies = (k, o) => shot(k) && !(shot(o) && (k === 'pierce' || o === 'shoot'));
+    if (flies(x, y)) {
+      if (y === 'reflect') stars -= hitOn(me, foe);
+      else if (y === 'guard' && x === 'shoot') aFoe += ctx.spurt ? SPURT_BONUS.guardAmmo : 0;
+      else { stars += hitOn(foe, me); if (x === 'shoot') aMe += SHOT_HIT_AMMO; }
+    }
+    if (flies(y, x)) {
+      if (x === 'reflect') stars += hitOn(foe, me);
+      else if (x === 'guard' && y === 'shoot') aMe += ctx.spurt ? SPURT_BONUS.guardAmmo : 0;
+      else { stars -= hitOn(me, foe); if (y === 'shoot') aFoe += SHOT_HIT_AMMO; }
     }
     const gain = ctx.spurt ? SPURT_BONUS.chargeGain : 1;
     if (x === 'charge') aMe += gain;
