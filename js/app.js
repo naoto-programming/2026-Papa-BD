@@ -5,10 +5,14 @@
 const MIN_PLAYERS = 2;
 const MAX_PLAYERS = 6;
 const COVER_GUARD_MS = 400; // 目隠し画面・ボーナス発表のボタンは表示直後のこの時間は反応しない（2度押し対策）
-const ACTION_LABELS = { charge: 'ためる', shoot: 'うつ', guard: 'まもる', reflect: 'はねかえす' };
-// まもるは のこりの数を書く（選ぶときは その人の数。Stage.guardNote）
-const ACTION_NOTES = { charge: 'たま +1', shoot: 'たま 1こ', guard: Stage.guardLeftText(MAX_GUARD_STREAK), reflect: 'たま 2こ' };
+const ACTION_LABELS = { charge: 'ためる', shoot: 'うつ', pierce: 'つらぬく', guard: 'まもる', reflect: 'はねかえす', star: 'ほしに かえる' };
+// まもるは のこりの数を書く（選ぶときは その人の数。Stage.guardNote）。⭐ に かえるは そのターンの 倍率（Stage.starNote）
+const ACTION_NOTES = { charge: 'たま +1', shoot: 'たま 1こ', pierce: 'たま 2こ', guard: Stage.guardLeftText(MAX_GUARD_STREAK), reflect: 'たま 2こ', star: Stage.starNote(1) };
 const REASON_NOTES = { ammo: 'たまが たりない', tired: 'つづけて 2かいまで' };
+// だれとも ならんでいない ターン（みんなの前で えらぶ）に 出す ボタン。ほかの ターンは ⭐ 以外の 5つ
+const CALM_ACTIONS = ['charge', 'star'];
+// ねらう わざ（ねらえる相手が 2人以上なら「だれを ねらう？」）
+const AIM_ICONS = { shoot: '🔫', pierce: '⚡' };
 const GIMMICK_STORE = 'gridBattle.gimmicks'; // ギミックの オン・オフを おぼえておく場所（localStorage）
 const DIR_LABELS = { up: 'うえ', down: 'した', left: 'ひだり', right: 'みぎ' };
 const DIR_ARROWS = { up: '↑', down: '↓', left: '←', right: '→' };
@@ -24,6 +28,12 @@ function el(tag, className, text) {
 }
 // のこりの まもる「あと N かい」。せまい ところ（スマホ・縦持ちの一覧）では「あと」「かい」を CSS で かくして 数だけ
 const guardParts = (left) => [el('span', 'gw', 'あと '), document.createTextNode(String(left)), el('span', 'gw', 'かい')];
+// ラストスパートの まもるボタンの すみの 小さな札（あと N かい）。ボタンが せまいと「かい」を CSS で かくす（index.html）
+function guardSub(left) {
+  const sub = el('span', 'note-sub', 'あと ');
+  sub.append(String(left), el('span', 'gw', 'かい'));
+  return sub;
+}
 
 class GameApp {
   constructor() {
@@ -52,6 +62,7 @@ class GameApp {
     this.setupEventListeners();
     this.buildGimmickToggles();
     this.buildGimmickRules();
+    this.buildPowerRules();
     this.addPlayerRow('human');
     this.addPlayerRow('human');
     this.renderer.start();
@@ -209,6 +220,11 @@ class GameApp {
     document.getElementById('rules-gimmicks').replaceChildren(...Stage.gimmickRules(GIMMICKS, HAPPENINGS).map((t) => el('li', '', t)));
   }
 
+  // あそびかた の ラストスパートの わざ パワーアップ（ボタン・カードと 同じ 書き方。SPURT_BONUS から作る）
+  buildPowerRules() {
+    document.getElementById('rules-power').replaceChildren(...Stage.powerUps(SPURT_BONUS).map((u) => el('li', '', `${u.icon} ${u.name}：${u.note}`)));
+  }
+
   // ヘッダーの ギミックの チップ（絵だけ。名前は title と 読み上げ）。ギミックのない試合では 何も出さない。
   // せまい画面では「Grid Battle」の文字を かくして、チップの はばを つくる（ヘッダーが 2だんに のびないように）
   showGimmickChips(chips) {
@@ -288,7 +304,7 @@ class GameApp {
     // ターンのはじめのコール（1ターン目は「よーい… スタート！」、ラストスパート（わざ パワーアップつき）、さいごのターン）
     const call = Stage.callFor(g.currentTurn, g.maxTurns, LAST_SPURT_TURNS, SPURT_BONUS);
     if (call.kind === 'spurt') {
-      this.log('🔥 ラストスパート！ ⭐2ばい', 'system');
+      this.log(`${call.text} ${call.sub}`, 'system');
       this.log(`🔥 わざ パワーアップ！ ${call.powers.map((u) => `${u.name} ${u.note}`).join('・')}`, 'system');
     }
     if (call.kind === 'final') this.log('🏁 ファイナル ターン！ さいごは みんな たいけつ！', 'system');
@@ -301,23 +317,47 @@ class GameApp {
       if (!alive()) return;
     }
 
-    // 移動（1回だけ）。通った ⭐ と たまボックスは 動き終わってから拾う
+    // 移動（1回だけ）。通った たまボックスは 動き終わってから拾う（盤の ⭐ は 2026-12-23 で なくなった）
     this.setPhase('いどう中', '#70a1ff');
     const prev = new Map([...g.players].map(([id, p]) => [id, { ...p.pos }]));
     g.applyMoves(g.computeAutoMoves());
     await this.renderer.playMove(prev, this.actualMoves(prev));
-    const { pickups, boxPickups } = g.collectStars(prev);
-    if (pickups.length) {
-      for (const k of pickups) this.log(Stage.pickupLog(g.players.get(k.id).name, k), 'charge');
-      this.updatePlayerInfo(boxPickups); // たまボックスの たまは 盤で ひろうまで 一覧に出さない
-      await this.renderer.playPickups(pickups);
-      if (!alive()) return;
-    }
+    const { boxPickups } = g.collectBoxes(prev);
     if (boxPickups.length) {
       for (const b of boxPickups) this.log(Stage.boxLog(g.players.get(b.id).name, b), 'charge');
       await this.renderer.playBoxPickups(boxPickups);
       if (!alive()) return;
       this.updatePlayerInfo();
+    }
+
+    // CPU は 人間が選ぶ前に、その場に合わせて まとめて きめておく（シード・ターン・席で決まるので、人間が何を選んでも かわらない）。
+    // 人間は 3つに 分ける：ならんだ相手と ないしょで えらぶ人（choosers）・だれとも ならんでいなくて たまが 1〜2こ で、
+    // ためるか ⭐ に かえるかを みんなの前で えらぶ人（calm）・じどうで きまる人
+    const actions = new Map(g.decideCPUActions());
+    const choosers = [];
+    const calm = [];
+    const unaligned = [];
+    const full = [];
+    const onlyCharge = [];
+    for (const [id, p] of g.players) {
+      if (p.isCPU) continue;
+      if (g.needsChoice(id)) { choosers.push(id); continue; }
+      if (g.needsCalmChoice(id)) { calm.push(id); continue; }
+      // じどうで ためる（だれとも ならんでいなくて たまが いっぱいなら、エンジンが たま1こを ⭐ に かえる）
+      actions.set(id, { type: 'charge' });
+      if (g.getAlignedOpponents(id).length) onlyCharge.push(p.name);
+      else if (p.ammo >= MAX_AMMO) full.push(p.name);
+      else unaligned.push(p.name);
+    }
+
+    // だれとも ならんでいない人は、ないしょの えらびより 先に、みんなの前で えらぶ（見られても よいので 目隠し画面なし）
+    if (calm.length) {
+      this.showNotice(Stage.calmHint(calm.map((id) => g.players.get(id).name)));
+      for (const id of calm) {
+        actions.set(id, await this.choose(id, { calm: true }));
+        if (!alive()) return;
+      }
+      this.renderer.focusId = null;
     }
 
     // 人間が入った向かい合いの組があれば VS カットイン。帯が引いてから、盤の上で いなずま
@@ -335,21 +375,8 @@ class GameApp {
       if (!alive()) return;
     }
 
-    // CPU は 人間が選ぶ前に、その場に合わせて まとめて きめておく（シード・ターン・席で決まるので、人間が何を選んでも かわらない）。
-    // 選ぶ人・自動で決まる人を分ける
-    const actions = new Map(g.decideCPUActions());
-    const choosers = [];
-    const unaligned = [];
-    const onlyCharge = [];
-    for (const [id, p] of g.players) {
-      if (p.isCPU) continue;
-      if (g.needsChoice(id)) { choosers.push(id); continue; }
-      actions.set(id, { type: 'charge' });
-      (g.getAlignedOpponents(id).length === 0 ? unaligned : onlyCharge).push(p.name);
-    }
-    const notes = [];
-    if (unaligned.length) notes.push(`${unaligned.join('・')} は だれとも ならんでいないので じどうで ためる`);
-    if (onlyCharge.length) notes.push(`${onlyCharge.join('・')} は ためるしか できないので じどうで ためる`);
+    // じどうで きまった人の お知らせ
+    const notes = Stage.autoNotes({ unaligned, full, onlyCharge });
     if (notes.length) {
       this.showNotice(notes.join(' / '));
       notes.forEach((t) => this.log(t, 'charge'));
@@ -463,28 +490,38 @@ class GameApp {
     });
   }
 
-  // 選択画面を出し、行動が決まったら（または時間切れで）1回だけ resolve する
-  choose(id) {
+  // 選択画面を出し、行動が決まったら（または時間切れで）1回だけ resolve する。
+  // calm: だれとも ならんでいない人が みんなの前で えらぶ（🔋 ためる と ⭐ に かえる の 2つだけを 大きく出す）
+  choose(id, { calm = false } = {}) {
     const g = this.game;
     const p = g.players.get(id);
     const color = playerColor(id);
     this.renderer.focusId = id;
-    this.setPhase(`${p.name} が えらんでいます`, color);
+    this.setPhase(calm ? `${p.name} は どっちに する？` : `${p.name} が えらんでいます`, color);
     this.showChooser(p);
+    const panel = document.getElementById('action-panel');
+    panel.classList.toggle('calm', calm);
+    // つづけて えらぶときも 人が かわったのが わかるように（calm は 目隠し画面が ないので）
+    if (calm) Stage.pop(document.getElementById('chooser-name'));
+    // 出す ボタン（calm は ためる と ⭐、ふつうは ⭐ 以外の 5つ）
+    const allowed = new Set(calm ? CALM_ACTIONS : Object.keys(ACTION_LABELS).filter((t) => t !== 'star'));
     // ラストスパートは 使える わざが パワーアップ（🔥 と つよくなったことを書く）。使えないわざは 理由のまま
     const spurt = g.isLastSpurt();
     const boosted = new Map(Stage.powerUps(SPURT_BONUS).map((u) => [u.type, u.note]));
     document.querySelectorAll('.action-btn').forEach((btn) => {
       const type = btn.dataset.action;
+      // この ばめんで 出さない ボタン（CSS で かくす）は 押せなく するだけ（書き方は そのまま）
+      if (!allowed.has(type)) { btn.dataset.usable = '0'; return; }
       const { ok, reason } = g.canUse(id, type);
       const full = type === 'charge' && p.ammo >= MAX_AMMO;
-      // たまは 3こ まで。2こ から ためても +1 なので、パワーアップとは 書かない（ふつうの「たま +1」）
-      const capped = type === 'charge' && p.ammo + SPURT_BONUS.chargeGain > MAX_AMMO;
-      const powered = ok && spurt && !capped;
+      // たまは 3こ まで。2こ から ためても +1・いっぱいで まもっても ふえないので、パワーアップとは 書かない（ふつうの書き方）
+      const capped = (type === 'charge' && p.ammo + SPURT_BONUS.chargeGain > MAX_AMMO) || (type === 'guard' && p.ammo >= MAX_AMMO);
+      const powered = ok && spurt && boosted.has(type) && !capped;
       btn.dataset.usable = ok ? '1' : '0';
       btn.classList.toggle('unusable', !ok);
       btn.classList.toggle('powered', powered);
       let note = ok ? ACTION_NOTES[type] : REASON_NOTES[reason];
+      if (type === 'star') note = Stage.starNote(g.pointMultiplier());
       if (powered) note = boosted.get(type);
       if (ok && full) note = 'もう いっぱい';
       // まもるは その人の のこりの数（ラストスパートは パワーアップの書き方のまま、のこりの数は すみの 小さな札）。つかれていたら 理由のまま
@@ -492,7 +529,7 @@ class GameApp {
       if (type === 'guard' && ok) ({ text: note, sub } = Stage.guardNote(g.guardsLeft(id), powered ? boosted.get(type) : ''));
       const noteEl = btn.querySelector('.action-note');
       noteEl.textContent = note;
-      if (sub) noteEl.append(el('span', 'note-sub', sub));
+      if (sub) noteEl.append(guardSub(g.guardsLeft(id)));
     });
     this.hideTargetPad();
     Stage.bounceIn(document.querySelectorAll('.action-btn')); // COVER_GUARD_MS より早く終わる
@@ -509,28 +546,31 @@ class GameApp {
         this.currentChoice = null;
         this.setActionsEnabled(false);
         this.clearChooser();
+        panel.classList.remove('calm');
         if (timedOut) this.log(`${p.name}: じかんぎれで ためる`, 'system');
         resolve(action);
       };
-      this.currentChoice = { playerId: id, finish };
+      this.currentChoice = { playerId: id, finish, allowed };
       if (this.timeLimit > 0) this.startTimer(this.timeLimit, () => finish({ type: 'charge' }, true));
     });
   }
 
   onActionButton(action) {
     const c = this.currentChoice;
-    if (!c || performance.now() < this.actionGuardUntil || !this.game.canUse(c.playerId, action).ok) return;
-    if (action === 'shoot') {
+    if (!c || performance.now() < this.actionGuardUntil || !c.allowed.has(action) || !this.game.canUse(c.playerId, action).ok) return;
+    // うつ・つらぬく は ねらう：相手が 1人なら 押すだけ、2人以上なら「だれを ねらう？」
+    if (AIM_ICONS[action]) {
       const targets = this.game.getAlignedOpponents(c.playerId);
-      if (targets.length === 1) c.finish({ type: 'shoot', direction: targets[0].dir }, false);
-      else if (targets.length > 1) this.showTargetPad(targets);
+      if (targets.length === 1) c.finish({ type: action, direction: targets[0].dir }, false);
+      else if (targets.length > 1) this.showTargetPad(targets, action);
       return;
     }
     c.finish({ type: action }, false);
   }
 
-  // 「だれを うつ？」。ねらえる相手ごとに名前のボタンを出す
-  showTargetPad(targets) {
+  // 「だれを ねらう？」。ねらえる相手ごとに名前のボタンを出す（type は うつ か つらぬく。見出しに その絵）
+  showTargetPad(targets, type = 'shoot') {
+    document.getElementById('target-title').textContent = `${AIM_ICONS[type] || ''} だれを ねらう？`.trim();
     const box = document.getElementById('target-buttons');
     box.replaceChildren();
     for (const t of targets) {
@@ -541,7 +581,7 @@ class GameApp {
       btn.style.borderColor = playerColor(t.id);
       btn.addEventListener('click', () => {
         const c = this.currentChoice;
-        if (c && this.padReady()) c.finish({ type: 'shoot', direction: t.dir }, false);
+        if (c && this.padReady()) c.finish({ type, direction: t.dir }, false);
       });
       box.append(btn);
     }
@@ -550,7 +590,7 @@ class GameApp {
     this.padShownAt = performance.now();
   }
 
-  // 「だれを うつ？」は出た直後の2度押しに反応しない（「うつ」と同じ場所に相手のボタンが出るため）
+  // 「だれを ねらう？」は出た直後の2度押しに反応しない（「うつ」「つらぬく」と同じ場所に相手のボタンが出るため）
   padReady() { return performance.now() - this.padShownAt >= COVER_GUARD_MS; }
 
   hideTargetPad() {
@@ -564,8 +604,9 @@ class GameApp {
     if (!enabled) this.hideTargetPad();
   }
 
-  // 行動ボタンを ふつうの書き方に戻す（前の試合の ラストスパートの 🔥 や理由を残さない）
+  // 行動ボタンを ふつうの書き方に戻す（前の試合の ラストスパートの 🔥 や理由・⭐ に かえる の 形を残さない）
   resetActionButtons() {
+    document.getElementById('action-panel').classList.remove('calm');
     document.querySelectorAll('.action-btn').forEach((btn) => {
       delete btn.dataset.usable;
       btn.classList.remove('unusable', 'powered');
@@ -670,12 +711,10 @@ class GameApp {
   }
 
   // 左の一覧（名前・順位・⭐・たま・のこりの まもる・CPU の「きめた！」）。
-  // pendingBoxes（たまボックスを ひろった [{ id, gain }]）の たまは、盤で ひろう演出が おわるまで ふやさずに出す
-  updatePlayerInfo(pendingBoxes = []) {
+  // たまボックスの たまは、盤で ひろう演出が おわってから 呼んで ふやす（playTurn）
+  updatePlayerInfo() {
     const panel = document.getElementById('players-info');
     panel.replaceChildren();
-    const lag = new Map();
-    for (const b of pendingBoxes) lag.set(b.id, (lag.get(b.id) || 0) + b.gain);
     // 順位の札（👑・2い・3い…）。みんな同じ ⭐ のあいだは出さない。並びは席の順のまま
     const ranks = Stage.rankLabels(this.game.getRankings());
     const rankClass = { '👑': 'first', '2い': 'r2', '3い': 'r3' };
@@ -700,7 +739,7 @@ class GameApp {
       const stats = el('div', 'player-info-stats');
       const lines = [
         ['score', '⭐', '', [String(p.score)]],
-        ['ammo', '', 'たま', [ammoText(p.ammo - (lag.get(id) || 0))]],
+        ['ammo', '', 'たま', [ammoText(p.ammo)]],
         [guards === 0 ? 'guard tired' : 'guard', '🛡️', '', guardParts(guards)], // のこりの まもる（みんなに見える。盤にも出る）
       ];
       for (const [cls, icon, word, value] of lines) {
@@ -729,14 +768,11 @@ class GameApp {
 
   logResult(result) {
     const name = (id) => this.game.players.get(id).name;
-    for (const h of result.hits) {
-      // ラストスパートは ふせいだ人にも ⭐（h.points）
-      if (h.kind === 'blocked') this.log(`🛡️ ${name(h.targetId)} が ${name(h.shooterId)} の たまを ふせいだ！${h.points ? ` ⭐+${h.points}` : ''}`, 'block');
-      else if (h.kind === 'reflect') this.log(`🔁 ${name(h.targetId)} が ${name(h.shooterId)} の たまを はねかえした！`, 'reflect');
-      else if (h.byReflection) this.log(`💥 ${name(h.shooterId)} が はねかえした たまが ${name(h.targetId)} に あたった！ ⭐+${h.points}`, 'hit');
-      else this.log(`💥 ${name(h.shooterId)} の たまが ${name(h.targetId)} に あたった！ ⭐+${h.points}`, 'hit');
-    }
+    // 当たり（つらぬく・まもりを わった・1いボーナス・ラストスパートの まもるで ふえた たま も）
+    for (const h of result.hits) for (const line of Stage.hitLogs(h, name)) this.log(line.text, line.type);
     for (let i = 0; i < result.clashes.length; i++) this.log('💥 たまどうしが ぶつかって きえた！', 'system');
+    // だれとも ならんでいない人が たまを ⭐ に かえた
+    for (const st of result.stars || []) this.log(Stage.starLog(name(st.id), st), 'charge');
     // ラストスパートの ためるは たま +2（3こまでなので、+1 しか ふえなかった人は書かない）
     if (result.spurt) {
       for (const id of result.charges) {
@@ -744,6 +780,9 @@ class GameApp {
         if (gain >= SPURT_BONUS.chargeGain) this.log(`🔋 ${name(id)} は たま +${gain}！ 🔥パワーアップ`, 'charge');
       }
     }
+    // でか⭐（ギミック）が うつった
+    const big = Stage.bigStarLog(result.bigStarMove, name);
+    if (big) this.log(big, 'system');
   }
 
   // 試合終了: ボーナス⭐を配り、1つずつ発表してから順位を出す
@@ -756,7 +795,7 @@ class GameApp {
     this.setPhase('しあい しゅうりょう！', '#ff4757');
     const awards = this.game.applyBonusAwards();
     const name = (id) => this.game.players.get(id).name;
-    for (const a of awards) this.log(`${a.emoji} ${a.title}: ${a.winners.map(name).join('・')} ⭐+1`, 'system');
+    for (const a of awards) this.log(`${a.emoji} ${a.title}: ${a.winners.map(name).join('・')} ${Stage.awardPlus(a)}`, 'system');
     this.renderRanking();
     const bonus = document.getElementById('bonus-stage');
     const final = document.getElementById('final-stage');
@@ -791,9 +830,9 @@ class GameApp {
       card.replaceChildren(
         el('div', 'bonus-emoji', a.emoji),
         el('div', 'bonus-title', a.title),
-        el('div', 'bonus-desc', `${a.desc}（${a.value}かい）`),
+        el('div', 'bonus-desc', Stage.awardDesc(a)),
         winners,
-        el('div', 'bonus-plus', '⭐+1'),
+        el('div', 'bonus-plus', Stage.awardPlus(a)), // 賞ごとの ⭐（でか⭐ は +3）
       );
       // カードの出てくるアニメーションをやり直す
       card.style.animation = 'none';
@@ -824,7 +863,7 @@ class GameApp {
       row.style.setProperty('--i', i); // 上から順番に すべりこむ
       const nameBox = el('div', 'result-name');
       nameBox.append(el('div', 'result-player', player.name),
-        el('div', 'result-stats', `あてた ${player.landedCount}・あてられた ${player.hitCount}・ひろった ${player.pickupCount}`));
+        el('div', 'result-stats', Stage.resultStats(player)));
       nameBox.firstChild.style.color = playerColor(player.id);
       row.append(
         el('span', 'result-rank', rank <= 3 ? medals[rank - 1] : `${rank}い`),

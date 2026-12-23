@@ -54,6 +54,9 @@ const coverVisible = (page) => page.locator('#cover').isVisible();
 async function tapCover(page) { await sleep(450); await page.locator('#cover-btn').click({ timeout: 2000 }).catch(() => {}); await sleep(100); }
 const enabledActions = (page) => page.locator('.action-btn:not([disabled])');
 const targetPadShown = (page) => page.locator('#target-pad.show').isVisible();
+// だれとも ならんでいない ターンの 2たく（🔋 ためる・⭐ に かえる。みんなの前で えらぶ）が 出ているか。出ていれば ためるで すすめる
+const calmShown = async (page) => (await page.locator('#action-panel.calm').count()) > 0;
+async function passCalm(page) { await page.locator('.action-btn[data-action=charge]').click({ timeout: 1500 }).catch(() => {}); await sleep(100); }
 
 // 結果画面が出ていればボーナス発表を進めて、順位が見えたら true
 async function stepResult(page) {
@@ -103,11 +106,13 @@ async function playUntilOverlay(page, maxMs = 150000) {
   throw new Error(`${maxMs}ms 以内に結果画面が出ない`);
 }
 
-// 目隠し画面を進めて、最初に選択画面（押せる行動ボタン）が出るまで待つ
+// 目隠し画面を進めて、最初に ないしょの 選択画面（押せる行動ボタン）が出るまで待つ。
+// だれとも ならんでいない ターンの 2たくは ためるで すすめる
 async function waitForChoice(page, maxMs = 60000) {
   const start = Date.now();
   while (Date.now() - start < maxMs) {
     if (await coverVisible(page)) { await tapCover(page); continue; }
+    if (await calmShown(page)) { await passCalm(page); continue; }
     if (await enabledActions(page).count() > 0) return;
     if (await page.locator('#result-overlay').isVisible()) throw new Error('選択画面が出ないまま終わった');
     await sleep(150);
@@ -115,7 +120,7 @@ async function waitForChoice(page, maxMs = 60000) {
   throw new Error('選択画面が出ない');
 }
 
-// 「うつ」を押し続けて、「だれを うつ？」が出るまで進める（うてなければ ためる で次へ）。
+// 「うつ」を押し続けて、「だれを ねらう？」が出るまで進める（うてなければ ためる で次へ）。
 // 1試合で出ないこともある（1%ほど）ので、そのときは「もう1回」で続ける。
 async function untilTargetPad(page, maxMs = 240000) {
   const start = Date.now();
@@ -135,7 +140,7 @@ async function untilTargetPad(page, maxMs = 240000) {
     }
     await sleep(150);
   }
-  throw new Error('「だれを うつ？」が出ない');
+  throw new Error('「だれを ねらう？」が出ない');
 }
 const logText = (page) => page.locator('#log-panel').innerText();
 
@@ -198,7 +203,11 @@ const scenarios = {
     assert(await page.locator('.result-row').count() === 2, '結果の行数が 2 ではない');
     const rows = await page.locator('.result-row').allInnerTexts();
     assert(rows.every((t) => t.includes('⭐')), `順位に ⭐ がない: ${rows.join(' / ')}`);
+    // けっかの 数は あてた・あてられた・あつめた（盤の ⭐ を ひろう は なくなった）
+    const stats = await page.locator('.result-stats').allInnerTexts();
+    assert(stats.every((t) => /^あてた \d+・あてられた \d+・あつめた \d+$/.test(t)), `けっかの 数が ちがう: ${stats.join(' / ')}`);
     const text = await logText(page);
+    assert(!/ひろった|ふってきた|2ばい/.test(text), `ログに 盤の ⭐・⭐2ばい の ことばが のこっている`);
     const spurts = text.split('\n').filter((l) => l.includes('ラストスパート'));
     assert(spurts.length === 1 && spurts[0].startsWith('[T5]'), `ラストスパートの告知が5ターン目に1回ではない: ${spurts.join(' / ')}`);
     const awarded = text.includes('賞:');
@@ -291,22 +300,28 @@ const scenarios = {
     assert(r.overscroll === 'none', `overscroll-behavior が none ではない (${r.overscroll})`);
   },
 
+  // 「じゅんびOK」の2度押しが、その下に ある 行動ボタン（5つの まん中あたり）に 当たって 行動が きまらない。
+  // 下の ボタンが どれでも 使えるように、たまは 2こ にしておく
   async coverDoubleTapDoesNotChoose(page) {
+    await ammoOneEachTurn(page, 2);
     await setup(page, { names: ['', '', ''], mapSize: 5 });
     const start = Date.now();
     while (!(await coverVisible(page))) {
       assert(Date.now() - start < 60000, '目隠し画面が出ない');
+      if (await calmShown(page)) { await passCalm(page); continue; }
       await sleep(150);
     }
     await sleep(450);
     const cb = await page.locator('#cover-btn').boundingBox();
-    const gb = await page.locator('.action-btn[data-action=guard]').boundingBox();
-    const x1 = Math.max(cb.x, gb.x), x2 = Math.min(cb.x + cb.width, gb.x + gb.width);
-    const y1 = Math.max(cb.y, gb.y), y2 = Math.min(cb.y + cb.height, gb.y + gb.height);
-    assert(x1 < x2 && y1 < y2, '「じゅんびOK」と「まもる」が重なっていない（テストの前提が崩れた）');
-    await page.mouse.dblclick((x1 + x2) / 2, (y1 + y2) / 2);
+    const boxes = await page.locator('#action-buttons .action-btn').evaluateAll((els) => els.filter((e) => getComputedStyle(e).display !== 'none')
+      .map((e) => { const r = e.getBoundingClientRect(); return { action: e.dataset.action, x: r.x, y: r.y, width: r.width, height: r.height }; }));
+    const hit = boxes.map((gb) => ({ action: gb.action, x1: Math.max(cb.x, gb.x), x2: Math.min(cb.x + cb.width, gb.x + gb.width),
+      y1: Math.max(cb.y, gb.y), y2: Math.min(cb.y + cb.height, gb.y + gb.height) })).find((o) => o.x1 < o.x2 && o.y1 < o.y2);
+    assert(hit, '「じゅんびOK」と 行動ボタンが重なっていない（テストの前提が崩れた）');
+    await page.mouse.dblclick((hit.x1 + hit.x2) / 2, (hit.y1 + hit.y2) / 2);
     await sleep(600);
-    assert(!(await coverVisible(page)), '「じゅんびOK」の2度押しで行動が決まってしまった');
+    assert(!(await coverVisible(page)), `「じゅんびOK」の2度押しで行動が決まってしまった（下の ボタン: ${hit.action}）`);
+    assert(await page.locator(`.action-btn[data-action=${hit.action}]`).isEnabled(), `テストの前提が崩れた: 下の ${hit.action} が 使えない`);
     assert(await enabledActions(page).count() > 0, '選択画面が開いていない');
   },
 
@@ -357,8 +372,10 @@ const scenarios = {
     assert(await closeAndWatch(page) === 'beforeunload', '対戦中に離れようとしても確認が出ない');
   },
 
-  // ねらえる相手が2人以上なら名前のボタンが出て、「やめる」で4つのボタンに戻る
+  // ねらえる相手が2人以上なら名前のボタンが出て、「やめる」で5つのボタンに戻る。
+  // ⚡ つらぬく も うつ と おなじ「だれを ねらう？」で 相手を えらび、公開で つらぬく が 出る（たまは いつも 2こ）
   async targetPadNamesTargets(page) {
+    await ammoOneEachTurn(page, 2);
     const names = ['あか', 'みどり', 'きいろ', 'あお', 'ぴんく', 'みずいろ'];
     await setup(page, { names, types: ['human', 'cpu', 'cpu', 'cpu', 'cpu', 'cpu'], mapSize: 5, maxTurns: 12 });
     await untilTargetPad(page);
@@ -366,18 +383,36 @@ const scenarios = {
     const labels = await page.locator('.target-btn').allInnerTexts();
     assert(labels.length >= 2, `相手のボタンが2つ以上ない: ${labels.join(',')}`);
     assert(labels.every((t) => names.slice(1).some((n) => t.includes(n))), `ボタンに相手の名前がない: ${labels.join(',')}`);
-    assert(await page.locator('#action-buttons').isHidden(), '「だれを うつ？」のあいだも4つのボタンが見えている');
+    assert(await page.locator('#action-buttons').isHidden(), '「だれを ねらう？」のあいだも5つのボタンが見えている');
+    assert((await page.locator('#target-title').innerText()) === '🔫 だれを ねらう？', `うつ の 見出しが ちがう: ${await page.locator('#target-title').innerText()}`);
     await sleep(450); // 出た直後は2度押し対策で反応しない
     await page.locator('#target-cancel').click();
     await sleep(150);
     assert(!(await targetPadShown(page)), '「やめる」で閉じない');
     assert(await page.locator('.action-btn[data-action=charge]').isEnabled(), '「やめる」のあと ためる が押せない');
+    // つらぬく も おなじ 相手の ボタン
     await sleep(450);
-    await page.locator('.action-btn[data-action=shoot]').click();
+    const pierce = page.locator('.action-btn[data-action=pierce]');
+    assert(await pierce.isEnabled(), 'たま 2こ なのに つらぬく が押せない');
+    await pierce.click();
     await sleep(450);
+    assert(await targetPadShown(page), 'つらぬく で「だれを ねらう？」が出ない');
+    assert((await page.locator('#target-title').innerText()) === '⚡ だれを ねらう？', `つらぬく の 見出しが ちがう: ${await page.locator('#target-title').innerText()}`);
+    const again = await page.locator('.target-btn').allInnerTexts();
+    assert(JSON.stringify(again) === JSON.stringify(labels), `つらぬく の 相手が うつ と ちがう: ${again.join(',')} / ${labels.join(',')}`);
+    const turn = Number((await page.locator('#turn-info').innerText()).match(/ターン (\d+)/)[1]);
     await page.locator('.target-btn').first().click();
     await sleep(300);
     assert(await coverVisible(page), '相手を選んでも決まらない');
+    // 公開で あか の つらぬく が ログに出る（方向つき）
+    const start = Date.now();
+    let line = null;
+    while (Date.now() - start < 20000 && !line) {
+      line = (await logText(page)).split('\n').find((l) => l.startsWith(`[T${turn}] あか: つらぬく（`));
+      if (!line && await coverVisible(page)) await tapCover(page);
+      await sleep(150);
+    }
+    assert(line, `${turn}ターン目の 公開に あか の つらぬく が出ない`);
   },
 
   // ボーナス発表の最後「けっかを 見る」を2度押ししても、順位が見えたまま（次の試合が始まらない）
@@ -457,7 +492,7 @@ const scenarios = {
     assert(await alpha() > 0, 'アプリに戻っても盤が描き直されない');
   },
 
-  // 最初のターンは たま 1こ: はねかえす は押せず、理由が書いてある
+  // 最初のターンは たま 1こ: はねかえす・つらぬく は押せず、理由が書いてある。つらぬく は うつ と まもる の あいだ
   async disabledButtonsExplain(page) {
     // 1ターン目に向かい合わない試合（2%ほど）は、たまが2こになってから選ぶことがあるので、たま 1こ で選ぶまで やり直す
     // （対戦中に開き直すと「離れますか？」が出るので、そのときは はいを押す）
@@ -471,6 +506,12 @@ const scenarios = {
     const reflect = page.locator('.action-btn[data-action=reflect]');
     assert(await reflect.isDisabled(), 'たま 1こ なのに はねかえす が押せる');
     assert((await reflect.locator('.action-note').innerText()).includes('たまが たりない'), 'はねかえす に理由が出ていない');
+    const shown = await page.locator('#action-buttons .action-btn').evaluateAll((els) => els.filter((e) => getComputedStyle(e).display !== 'none')
+      .map((e) => `${e.dataset.action}:${e.querySelector('.action-icon').textContent}${e.querySelector('.action-name').textContent}`));
+    assert(shown.join(',') === 'charge:🔋ためる,shoot:🔫うつ,pierce:⚡つらぬく,guard:🛡️まもる,reflect:🔁はねかえす', `ボタンの ならびが ちがう: ${shown.join(',')}`);
+    const pierce = page.locator('.action-btn[data-action=pierce]');
+    assert(await pierce.isDisabled(), 'たま 1こ なのに つらぬく が押せる');
+    assert((await pierce.locator('.action-note').innerText()).includes('たまが たりない'), 'つらぬく に理由が出ていない');
     assert(await page.locator('.action-btn[data-action=shoot]').isEnabled(), 'たま 1こ なのに うつ が押せない');
     assert((await page.locator('#ammo-display').innerText()) === '●○○', 'たまの表示が ●○○ ではない');
   },
@@ -479,7 +520,12 @@ const scenarios = {
   // 使えないボタンは ずっと暗いまま（一瞬でも使えそうに見えない）
   async actionButtonsDoNotFlicker(page) {
     await setup(page, { names: ['', ''], mapSize: 5 });
-    await page.waitForSelector('#cover:not(.hidden)', { timeout: 60000 });
+    const start = Date.now();
+    while (!(await coverVisible(page))) {
+      assert(Date.now() - start < 60000, '目隠し画面が出ない');
+      if (await calmShown(page)) { await passCalm(page); continue; }
+      await sleep(100);
+    }
     await sleep(500);
     const sampling = page.evaluate(() => new Promise((res) => {
       const btns = [...document.querySelectorAll('.action-btn')];
@@ -679,7 +725,7 @@ const scenarios = {
   },
 
   // ラストスパートでは 使える わざが パワーアップ（🔥 と つよくなったことを書く）。
-  // はねかえすは スパートの前は たま 1こでは使えず、スパートでは たま 1こで使える
+  // はねかえす・つらぬく は たま 2こ なので、たま 1こ では スパートでも 使えない（2026-12-23 から はねかえすも 安くならない）
   async spurtButtonsPowered(page) {
     await ammoOneEachTurn(page);
     await setup(page, { names: ['あか', 'あお'], mapSize: 5, maxTurns: 6 });
@@ -688,6 +734,7 @@ const scenarios = {
     while (Date.now() - start < 150000) {
       if (await page.locator('#result-overlay').isVisible()) break;
       if (await coverVisible(page)) { await tapCover(page); continue; }
+      if (await calmShown(page)) { await passCalm(page); continue; }
       if (await enabledActions(page).count() > 0) {
         const s = await buttonsNow(page);
         (s.spurt ? seen.spurt : seen.before).push(s);
@@ -706,21 +753,27 @@ const scenarios = {
       assert(Object.values(b).every((x) => !x.powered), `スパートの前なのに 🔥 がついている (ターン ${s.turn})`);
       assert(b.charge.note === 'たま +1' && b.shoot.note === 'たま 1こ', `スパートの前の書き方がちがう: ${b.charge.note} / ${b.shoot.note}`);
       assert(!b.reflect.enabled && b.reflect.note === 'たまが たりない', `スパートの前に たま 1こで はねかえす が使える (${b.reflect.note})`);
+      assert(!b.pierce.enabled && b.pierce.note === 'たまが たりない', `スパートの前に たま 1こで つらぬく が使える (${b.pierce.note})`);
+      assert(!b.star.enabled, 'ならんでいるのに ⭐ に かえる が押せる');
     }
     for (const s of seen.spurt) {
       const b = s.btns;
       assert(s.ammo === '●○○', `テストの前提が崩れた: たまが 1こ ではない (${s.ammo})`);
-      const want = { charge: 'たま +2', shoot: 'あてたら ⭐3', guard: 'ふせいだら ⭐+1', reflect: 'たま 1こ' };
+      const want = { charge: 'たま +2', shoot: 'あてたら ⭐3', guard: 'ふせいだら たま+1' };
       for (const [action, note] of Object.entries(want)) {
         assert(b[action].powered && b[action].enabled && b[action].note === note, `スパートの ${action} が パワーアップしていない: ${JSON.stringify(b[action])}`);
       }
+      for (const action of ['pierce', 'reflect']) {
+        assert(!b[action].enabled && !b[action].powered && b[action].note === 'たまが たりない', `スパートで たま 1こなのに ${action} が使える: ${JSON.stringify(b[action])}`);
+      }
       assert(b.charge.flame, 'パワーアップした ボタンに 🔥 が出ていない');
+      assert(!Object.values(b).some((x) => x.note.includes('2ばい')), 'スパートの ボタンに ⭐2ばい が のこっている');
     }
     console.log(`  (スパートの前 ${seen.before.length}かい・スパート ${seen.spurt.length}かい 選んだ)`);
   },
 
   // たまが 2こ のときは ためても +1 しか ふえない（上限 3）。スパートでも 「たま +2」🔥 と うそを 書かない。
-  // ほかの わざは ちゃんと パワーアップしたまま
+  // ほかの わざは ちゃんと パワーアップしたまま（うつ・つらぬく・はねかえす は あてたら ⭐3、まもるは ふせいだら たま+1）
   async spurtChargeAtTwoAmmo(page) {
     await ammoOneEachTurn(page, 2);
     await setup(page, { names: ['あか', 'あお'], mapSize: 5, maxTurns: 6 });
@@ -729,6 +782,7 @@ const scenarios = {
     while (Date.now() - start < 150000) {
       if (await page.locator('#result-overlay').isVisible()) break;
       if (await coverVisible(page)) { await tapCover(page); continue; }
+      if (await calmShown(page)) { await passCalm(page); continue; }
       if (await enabledActions(page).count() > 0) {
         const s = await buttonsNow(page);
         if (s.spurt) seen.push(s);
@@ -743,8 +797,10 @@ const scenarios = {
       const b = s.btns;
       assert(s.ammo === '●●○', `テストの前提が崩れた: たまが 2こ ではない (${s.ammo})`);
       assert(b.charge.enabled && !b.charge.powered && b.charge.note === 'たま +1', `たま 2こ なのに ためるが「+2」と書いている: ${JSON.stringify(b.charge)}`);
-      assert(b.shoot.powered && b.shoot.note === 'あてたら ⭐3', `うつ が パワーアップしていない: ${JSON.stringify(b.shoot)}`);
-      assert(b.reflect.powered && b.reflect.note === 'たま 1こ', `はねかえす が パワーアップしていない: ${JSON.stringify(b.reflect)}`);
+      for (const action of ['shoot', 'pierce', 'reflect']) {
+        assert(b[action].enabled && b[action].powered && b[action].note === 'あてたら ⭐3', `${action} が パワーアップしていない: ${JSON.stringify(b[action])}`);
+      }
+      assert(b.guard.powered && b.guard.note === 'ふせいだら たま+1', `まもる が パワーアップしていない: ${JSON.stringify(b.guard)}`);
     }
     console.log(`  (スパートで ${seen.length}かい 選んだ)`);
   },
@@ -808,7 +864,7 @@ const scenarios = {
       `新しい試合で もとにもどらない: ${JSON.stringify(again)}`);
   },
 
-  // ラストスパートの帯のあとに「わざ パワーアップ！」のカード（4つの わざ）。スマホでも はみ出さない
+  // ラストスパートの帯のあとに「わざ パワーアップ！」のカード（5つの わざ）。スマホでも はみ出さない
   async powerUpCardWithSpurtCall(page) {
     await page.setViewportSize({ width: 390, height: 844 });
     await recordStage(page);
@@ -830,14 +886,20 @@ const scenarios = {
         head: c.querySelector('.power-head').textContent,
         w: c.offsetWidth, h: c.offsetHeight, iw: innerWidth, ih: innerHeight,
         notes: [...c.querySelectorAll('.power-note')].map((e) => e.textContent),
+        names: [...c.querySelectorAll('.power-name')].map((e) => e.textContent),
         fits: [...c.querySelectorAll('.power-note, .power-name, .power-head')].every((e) => e.scrollWidth <= e.clientWidth + 1),
+        tilesInside: [...c.querySelectorAll('.power-tile')].every((t) => { const r = t.getBoundingClientRect(), q = c.getBoundingClientRect(); return r.left >= q.left && r.right <= q.right && r.bottom <= q.bottom; }),
+        ...window.__wordsWhole(c.querySelectorAll('.power-note, .power-name')),
         noteSize: parseFloat(getComputedStyle(c.querySelector('.power-note')).fontSize),
       };
     });
     if (process.env.SCRATCH) await page.screenshot({ path: `${process.env.SCRATCH}/power-card-phone.png` });
     assert(card, 'カードが すぐに消えた');
     assert(card.head.includes('わざ パワーアップ'), `カードの見出しがちがう: ${card.head}`);
-    assert(JSON.stringify(card.notes) === JSON.stringify(['たま +2', 'あてたら ⭐3', 'ふせいだら ⭐+1', 'たま 1こ']), `カードの わざがちがう: ${card.notes.join(' / ')}`);
+    assert(JSON.stringify(card.notes) === JSON.stringify(['たま +2', 'あてたら ⭐3', 'あてたら ⭐3', 'ふせいだら たま+1', 'あてたら ⭐3']), `カードの わざがちがう: ${card.notes.join(' / ')}`);
+    assert(card.names.join(',') === 'ためる,うつ,つらぬく,まもる,はねかえす', `カードの わざの ならびが ちがう: ${card.names.join(',')}`);
+    assert(card.tilesInside, 'カードの わざが カードから はみ出している');
+    assert(card.wordsWhole, `カードの ことばが とちゅうで おれている: ${card.broken.join(' / ')}`);
     assert(card.w <= card.iw && card.h <= card.ih, `カードが 画面からはみ出す (${card.w}x${card.h})`);
     assert(card.fits, 'カードの文字が はみ出している');
     assert(card.noteSize >= 16, `スマホで カードの文字が小さすぎる (${card.noteSize}px)`);
@@ -848,7 +910,8 @@ const scenarios = {
     const hold = await page.evaluate(() => Stage.TIMES.spurt.hold);
     assert(power.t - spurt.t >= hold - 50 && power.t - spurt.t <= hold + 400, `カードが ラストスパートの帯のあとに出ていない (${Math.round(power.t - spurt.t)}ms)`);
     const text = await logText(page);
-    assert(text.includes('わざ パワーアップ！') && text.includes('はねかえす たま 1こ'), 'ログに パワーアップが書かれていない');
+    assert(text.includes('わざ パワーアップ！') && text.includes('つらぬく あてたら ⭐3') && text.includes('まもる ふせいだら たま+1'), 'ログに パワーアップが書かれていない');
+    assert(!text.includes('2ばい'), 'ログに ⭐2ばい が のこっている');
   },
 
   // ⭐ に差がついたら、左の一覧に順位（👑・2い…）。みんな同じ ⭐ のあいだは出さない。
@@ -1013,7 +1076,7 @@ const scenarios = {
     assert(lines[0].text.startsWith('[T3]') && lines[0].text.includes(`${h.emoji} ${h.name}`), `ハプニングの ログが ちがう: ${lines[0].text}`);
     assert(lines[0].t >= happen[0].t, 'ログが 盤の演出より前に出た');
     const next = logs[logs.indexOf(lines[0]) + 1];
-    assert(next && next.text.startsWith('[T3]') && /ふって|まんたん|いれかわった|⭐\+/.test(next.text), `なにが おきたかの ログがない: ${next && next.text}`);
+    assert(next && next.text.startsWith('[T3]') && /2ばい|まんたん|いれかわった|⭐\+/.test(next.text), `なにが おきたかの ログがない: ${next && next.text}`);
     // 「おなじ メンバーで もう1回」でも ギミックは そのまま
     await sleep(450);
     await page.locator('#replay-btn').click({ timeout: 2000 });
@@ -1055,7 +1118,8 @@ const scenarios = {
   async guardCountShown(page) {
     const seen = { one: 0, tired: 0, spurt: 0, listAfterGuard: 0 };
     for (let game = 0; game < 3 && !(seen.one && seen.tired && seen.spurt && seen.listAfterGuard); game++) {
-      if (game === 0) await setup(page, { names: ['あか', 'あお'], mapSize: 5, maxTurns: 6 });
+      // たまは 毎ターン 1こ（まもってばかりだと スパートまでに たまが いっぱいになり、ふせいでも ふえないので パワーアップと 書かない）
+      if (game === 0) { await ammoOneEachTurn(page, 1); await setup(page, { names: ['あか', 'あお'], mapSize: 5, maxTurns: 6 }); }
       else { await sleep(450); await page.locator('#replay-btn').click({ timeout: 2000 }); }
       const start = Date.now();
       let checkedTurn = 0;
@@ -1073,6 +1137,7 @@ const scenarios = {
           checkedTurn = top.turn;
         }
         if (await coverVisible(page)) { await tapCover(page); continue; }
+        if (await calmShown(page)) { await passCalm(page); continue; }
         if (await enabledActions(page).count() > 0) {
           const s = await guardNow(page);
           const want = guardsFromLog(s.moves, s.name, s.turn);
@@ -1082,10 +1147,11 @@ const scenarios = {
           if (!s.enabled) {
             assert(want === 0 && s.main === 'つづけて 2かいまで' && s.sub === '', `${where}: まもれないのに 書き方が ちがう (${s.main} / ${s.sub})`);
             seen.tired++;
-          } else if (s.spurt) {
-            assert(s.main === 'ふせいだら ⭐+1' && s.sub === `あと ${want}かい`, `${where}: スパートの まもるが ちがう (${s.main} / ${s.sub})`);
+          } else if (s.spurt && s.ammo !== '●●●') {
+            assert(s.main === 'ふせいだら たま+1' && s.sub === `あと ${want}かい`, `${where}: スパートの まもるが ちがう (${s.main} / ${s.sub})`);
             seen.spurt++;
           } else {
+            // たまが いっぱいなら ふせいでも たまは ふえないので、スパートでも ふつうの 書き方
             assert(s.main === `あと ${want}かい` && s.sub === '', `${where}: まもるの 書き方が ちがう (${s.main} / ${s.sub})`);
           }
           if (s.enabled && want === 1) {
@@ -1162,7 +1228,7 @@ const scenarios = {
         const cpuNames = names.slice(1);
         const leaked = s.log.filter((l) => cpuNames.some((n) => l.includes(`${n}:`) || l.includes(`${n} 🤖:`)));
         assert(leaked.length === 0, `${s.turn}ターン目: 公開の前に CPU の行動が ログに出た: ${leaked.join(' / ')}`);
-        assert(!s.log.some((l) => /: (ためる|うつ|まもる|はねかえす)/.test(l)), `${s.turn}ターン目: 公開の前に 行動が ログに出た: ${s.log.join(' / ')}`);
+        assert(!s.log.some((l) => /: (ためる|うつ|つらぬく|まもる|はねかえす|ほしに かえる)/.test(l)), `${s.turn}ターン目: 公開の前に 行動が ログに出た: ${s.log.join(' / ')}`);
         if (s.stickers.length) {
           assert(s.stickers.every((x) => x.cpu && x.text === 'きめた！' && x.visible), `「きめた！」が CPU ではない人に ついている・見えない: ${JSON.stringify(s.stickers)}`);
           assert(s.stickers.every((x) => x.inside), `「きめた！」が 一覧の枠で 切れている: ${JSON.stringify(s.stickers)}`);
@@ -1303,27 +1369,40 @@ const scenarios = {
           const btn = document.querySelector('.action-btn[data-action=guard]');
           const note = btn.querySelector('.action-note');
           // まず パワーアップの書き方だけ（前からの ラストスパートの形）。そこに のこりの数を足しても 盤の大きさが かわらないか
-          const { text, sub } = Stage.guardNote(2, Stage.powerUps(SPURT_BONUS)[2].note);
+          const { text } = Stage.guardNote(2, Stage.powerUps(SPURT_BONUS).find((u) => u.type === 'guard').note);
           note.textContent = text;
           btn.classList.add('powered');
           await frame();
           const before = document.getElementById('game-canvas').getBoundingClientRect().width;
+          // app.js の guardSub と おなじ形（せまい画面では「かい」を かくす）
           const s = document.createElement('span');
           s.className = 'note-sub';
-          s.textContent = sub;
+          s.textContent = 'あと ';
+          const gw = document.createElement('span');
+          gw.className = 'gw';
+          gw.textContent = 'かい';
+          s.append('2', gw);
           note.append(s);
           await frame();
           const after = document.getElementById('game-canvas').getBoundingClientRect().width;
           const b = btn.getBoundingClientRect(), r = s.getBoundingClientRect(), icon = btn.querySelector('.action-icon').getBoundingClientRect();
           const fire = getComputedStyle(btn, '::after');
-          const fireLeft = b.right - parseFloat(fire.right) - parseFloat(fire.width);
+          const fw = parseFloat(fire.width), fh = parseFloat(fire.height);
+          const fireBox = { left: b.right - parseFloat(fire.right) - fw, right: b.right - parseFloat(fire.right), top: b.top + parseFloat(fire.top), bottom: b.top + parseFloat(fire.top) + fh };
           const apart = (p, q) => p.right <= q.left || q.right <= p.left || p.bottom <= q.top || q.bottom <= p.top;
+          // ボタンの ことばが とちゅうで おれていない（5つの ボタン ぜんぶ）
+          const words = window.__wordsWhole(document.querySelectorAll('#action-buttons .action-name, #action-buttons .action-note'));
           return { before, after, fits: note.scrollWidth <= note.clientWidth + 1 && note.getBoundingClientRect().bottom <= btn.getBoundingClientRect().bottom,
-            sub: r.width > 0 && r.left >= b.left && r.top >= b.top && r.right <= fireLeft && r.bottom <= b.bottom && apart(r, icon),
+            subShown: getComputedStyle(s).display !== 'none' && r.width > 0,
+            sub: r.width > 0 && r.left >= b.left && r.top >= b.top && r.right <= b.right && r.bottom <= b.bottom && apart(r, icon) && apart(r, fireBox),
+            ...words,
             bottom: document.getElementById('action-panel').getBoundingClientRect().bottom, ih: innerHeight };
         });
         assert(sp.fits, `${size}: スパートの まもるボタンの 書き方が はみ出している`);
-        assert(sp.sub, `${size}: スパートの のこりの数が ボタンから はみ出すか、絵・🔥 に かさなっている`);
+        assert(sp.wordsWhole, `${size}: スパートの ボタンの ことばが とちゅうで おれている: ${sp.broken.join(' / ')}`);
+        // スマホ（はば 600 まで）は ボタンが せまいので すみの 札を 出さない（のこりの数は 上の 🛡️ の 数で 見える）
+        if (w <= 600) assert(!sp.subShown, `${size}: せまい ボタンに のこりの数の 札が 出ている`);
+        else assert(sp.sub, `${size}: スパートの のこりの数が ボタンから はみ出すか、絵・🔥 に かさなっている`);
         assert(sp.bottom <= sp.ih + 1, `${size}: スパートで 行動パネルが 画面から はみ出している`);
         assert(Math.abs(sp.after - sp.before) <= 1, `${size}: スパートの まもるで 盤が 小さくなる (${Math.round(sp.before)} → ${Math.round(sp.after)}px)`);
         if (process.env.SCRATCH) await page.screenshot({ path: `${process.env.SCRATCH}/layout-spurt-${size}.png` });
@@ -1349,6 +1428,301 @@ const scenarios = {
       }
     }
   },
+
+  // ==================== つらぬく・のんびりターンの ⭐・でか⭐（2026-12-23） ====================
+
+  // ⚡ つらぬく：たま 1こ では 押せない（理由つき）。たま 2こ で えらべて、まもった あいてにも あたる（まもりを つらぬいた！）
+  async pierceBreaksGuard(page) {
+    await ammoOneEachTurn(page, 1);
+    await setup(page, { names: ['あか', 'あお'], mapSize: 5, maxTurns: 12 });
+    await waitForChoice(page);
+    const pierce = page.locator('.action-btn[data-action=pierce]');
+    assert(await pierce.isVisible() && await pierce.isDisabled(), 'たま 1こ なのに つらぬく が押せる（か 見えない）');
+    assert((await pierce.locator('.action-note').innerText()) === 'たまが たりない', `つらぬく の 理由が ちがう: ${await pierce.locator('.action-note').innerText()}`);
+    // つぎの ターンから たま 2こ。あか は つらぬく、あお は まもる
+    await setHumanAmmo(page, 2);
+    let piercedTurn = 0;
+    let line = null;
+    const start = Date.now();
+    while (Date.now() - start < 150000 && !line) {
+      if (await page.locator('#result-overlay').isVisible()) throw new Error('つらぬく を ためせないまま おわった');
+      if (piercedTurn) {
+        line = (await logLines(page)).find((l) => l.startsWith(`[T${piercedTurn}]`) && l.includes('まもりを つらぬいた'));
+        if (line) break;
+      }
+      if (await coverVisible(page)) { await tapCover(page); continue; }
+      if (await calmShown(page)) { await passCalm(page); continue; }
+      if (await enabledActions(page).count() > 0) {
+        const who = await page.locator('#chooser-name').innerText();
+        const ammo = await page.locator('#ammo-display').innerText();
+        if (ammo !== '●●○' || (piercedTurn && piercedTurn !== await turnNow(page))) { await page.locator('.action-btn[data-action=charge]').click({ timeout: 1500 }).catch(() => {}); continue; }
+        if (who === 'あか') {
+          const pNote = await pierce.locator('.action-note').innerText();
+          assert(await pierce.isEnabled() && (pNote === 'たま 2こ' || pNote === 'あてたら ⭐3'), `たま 2こ なのに つらぬく が押せない (${pNote})`);
+          await pierce.click({ timeout: 1500 });
+          await sleep(200);
+          if (await targetPadShown(page)) { await sleep(450); await page.locator('.target-btn').first().click({ timeout: 1000 }); }
+          piercedTurn = await turnNow(page);
+        } else {
+          const guard = page.locator('.action-btn[data-action=guard]:not([disabled])');
+          await (await guard.count() ? guard : page.locator('.action-btn[data-action=charge]')).click({ timeout: 1500 }).catch(() => {});
+        }
+        await sleep(150);
+        continue;
+      }
+      await sleep(100);
+    }
+    assert(line, `つらぬく が まもりを わらない（${piercedTurn}ターン目）: ${(await logLines(page)).filter((l) => l.startsWith(`[T${piercedTurn}]`)).join(' / ')}`);
+    const turnLines = (await logLines(page)).filter((l) => l.startsWith(`[T${piercedTurn}]`));
+    assert(turnLines.some((l) => l.startsWith(`[T${piercedTurn}] あか: つらぬく（`)) && turnLines.some((l) => l === `[T${piercedTurn}] あお: まもる`),
+      `公開の 行動が ちがう: ${turnLines.join(' / ')}`);
+    assert(/💥 あか が あお の まもりを つらぬいた！ ⭐\+\d/.test(line), `ログが ちがう: ${line}`);
+    if (process.env.SCRATCH) await page.screenshot({ path: `${process.env.SCRATCH}/pierce.png` });
+  },
+
+  // だれとも ならんでいない ターン：たま 1〜2こ の 人は、目隠し画面なしで「🔋 ためる」と「⭐ ほしに かえる」の 2つから えらぶ。
+  // どちらの ボタンも きく（⭐ は たま 1こ → ⭐1）。たまが いっぱいなら じどうで ⭐ に かえる（お知らせと ログ）
+  async calmChoicePublic(page) {
+    await ammoOneEachTurn(page, 1);
+    await setup(page, { names: ['あか', 'あお'], mapSize: 7, maxTurns: 12 });
+    const picked = []; // { turn, name, action, score }
+    const start = Date.now();
+    const done = () => picked.some((x) => x.action === 'star') && picked.some((x) => x.action === 'charge');
+    while (Date.now() - start < 150000 && !done()) {
+      if (await page.locator('#result-overlay').isVisible()) { await stepResult(page); if (await page.locator('#final-stage').isVisible()) { await sleep(450); await page.locator('#replay-btn').click(); } continue; }
+      if (await calmShown(page)) {
+        await sleep(450); // 出た直後は 2度押し対策で 押せない
+        const v = await page.evaluate(() => {
+          const shown = [...document.querySelectorAll('#action-buttons .action-btn')].filter((b) => getComputedStyle(b).display !== 'none');
+          const name = document.getElementById('chooser-name').textContent;
+          const item = [...document.querySelectorAll('#players-info .player-info-item')].find((it) => it.querySelector('.pname').textContent === name);
+          return {
+            shown: shown.map((b) => b.dataset.action), enabled: shown.filter((b) => !b.disabled).map((b) => b.dataset.action),
+            star: shown.find((b) => b.dataset.action === 'star')?.innerText.replace(/\s+/g, ' ').trim(),
+            charge: shown.find((b) => b.dataset.action === 'charge')?.innerText.replace(/\s+/g, ' ').trim(),
+            wide: shown.every((b) => b.getBoundingClientRect().width >= innerWidth * 0.4),
+            name, phase: document.getElementById('phase-text').textContent,
+            cover: !document.getElementById('cover').classList.contains('hidden'),
+            ammo: document.getElementById('ammo-display').textContent,
+            score: item ? Number(item.querySelector('.stat-line.score .stat-value').textContent) : NaN,
+            turn: Number(document.getElementById('turn-info').textContent.match(/ターン (\d+)/)[1]),
+          };
+        });
+        assert(v.shown.join(',') === 'charge,star' && v.enabled.join(',') === 'charge,star', `2たくの ボタンが ちがう: ${v.shown.join(',')} / ${v.enabled.join(',')}`);
+        assert(v.star === '⭐ ほしに かえる たま 1こ → ⭐1' && v.charge === '🔋 ためる たま +1', `2たくの 書き方が ちがう: ${v.charge} / ${v.star}`);
+        assert(v.wide, '2たくの ボタンが 大きくない');
+        assert(!v.cover, '2たくに 目隠し画面が 出ている');
+        assert(v.name && v.phase.includes(v.name) && v.phase.includes('どっちに する'), `だれが えらぶのか 出ていない: ${v.name} / ${v.phase}`);
+        assert(v.ammo === '●○○', `テストの前提が崩れた: たまが 1こ ではない (${v.ammo})`);
+        if (picked.length === 0 && process.env.SCRATCH) await page.screenshot({ path: `${process.env.SCRATCH}/calm-choice.png` });
+        const action = picked.some((x) => x.action === 'star') ? 'charge' : 'star';
+        await page.locator(`.action-btn[data-action=${action}]`).click({ timeout: 1500 });
+        picked.push({ turn: v.turn, name: v.name, action, score: v.score });
+        await sleep(150);
+        continue;
+      }
+      if (await coverVisible(page)) { await tapCover(page); continue; }
+      if (await enabledActions(page).count() > 0) { await page.locator('.action-btn[data-action=charge]').click({ timeout: 1500 }).catch(() => {}); continue; }
+      await sleep(100);
+    }
+    assert(done(), `2たくで 両方を ためせなかった: ${JSON.stringify(picked)}`);
+    // 公開の ログ: ⭐ に かえた人は ⭐+1、ためた人は ためる
+    const waitLine = async (pred, what) => {
+      const t0 = Date.now();
+      while (Date.now() - t0 < 30000) {
+        const l = (await logLines(page)).find(pred);
+        if (l) return l;
+        if (await coverVisible(page)) await tapCover(page);
+        else if (await calmShown(page)) await passCalm(page);
+        else if (await enabledActions(page).count() > 0) await page.locator('.action-btn[data-action=charge]').click({ timeout: 1500 }).catch(() => {});
+        await sleep(150);
+      }
+      throw new Error(`ログに 出ない: ${what}`);
+    };
+    const star = picked.find((x) => x.action === 'star');
+    await waitLine((l) => l === `[T${star.turn}] ${star.name}: ほしに かえる`, `${star.name}: ほしに かえる`);
+    await waitLine((l) => l === `[T${star.turn}] ⭐ ${star.name} は たまを ⭐に かえた！ ⭐+1`, `${star.name} の ⭐+1`);
+    const charge = picked.find((x) => x.action === 'charge');
+    await waitLine((l) => l === `[T${charge.turn}] ${charge.name}: ためる`, `${charge.name}: ためる`);
+    // たまが いっぱいなら えらばずに ⭐ に かえる
+    await setHumanAmmo(page, 3);
+    const fullLine = await waitLine((l) => l.includes('は たまが いっぱいなので たま1こを ⭐に かえる'), 'たまが いっぱい の お知らせ');
+    const fullTurn = Number(fullLine.match(/^\[T(\d+)\]/)[1]);
+    const who = fullLine.replace(/^\[T\d+\] /, '').split(' は ')[0].split('・');
+    for (const name of who) {
+      await waitLine((l) => l === `[T${fullTurn}] ${name}: ほしに かえる`, `${name} の じどうの ⭐`);
+      await waitLine((l) => l === `[T${fullTurn}] ⭐ ${name} は たまを ⭐に かえた！ ⭐+1`, `${name} の じどうの ⭐+1`);
+    }
+    console.log(`  (えらんだ: ${picked.map((x) => `${x.turn}:${x.name}:${x.action}`).join(' ')}・いっぱい: ${fullTurn}ターン目 ${who.join('・')})`);
+  },
+
+  // 2たくも 時間切れは ためる
+  async calmTimeoutCharges(page) {
+    await ammoOneEachTurn(page, 1);
+    await setup(page, { names: ['あか', 'あお'], mapSize: 7, maxTurns: 12, timeLimit: 5 });
+    const start = Date.now();
+    let seen = null;
+    while (Date.now() - start < 120000 && !seen) {
+      if (await calmShown(page)) {
+        seen = { turn: await turnNow(page), name: await page.locator('#chooser-name').innerText() };
+        break;
+      }
+      if (await coverVisible(page)) { await tapCover(page); continue; }
+      if (await enabledActions(page).count() > 0) { await page.locator('.action-btn[data-action=charge]').click({ timeout: 1500 }).catch(() => {}); continue; }
+      await sleep(100);
+    }
+    assert(seen, '2たくが 出なかった');
+    const t0 = Date.now();
+    let lines = [];
+    while (Date.now() - t0 < 20000) {
+      lines = (await logLines(page)).filter((l) => l.startsWith(`[T${seen.turn}]`));
+      if (lines.includes(`[T${seen.turn}] ${seen.name}: ためる`)) break;
+      await sleep(200);
+    }
+    assert(lines.includes(`[T${seen.turn}] ${seen.name}: じかんぎれで ためる`), `時間切れの ログがない: ${lines.join(' / ')}`);
+    assert(lines.includes(`[T${seen.turn}] ${seen.name}: ためる`), `時間切れで ためるに ならない: ${lines.join(' / ')}`);
+  },
+
+  // ギミック「でか⭐」：さいごに もっていた人は ボーナス⭐はっぴょうで ⭐+3（ほかの 賞は ⭐+1）。当たりが あれば ログに でか⭐の ゲット
+  async bigStarBonus(page) {
+    await page.addInitScript(() => {
+      document.addEventListener('DOMContentLoaded', () => {
+        // だれにも 当たらなかった 試合でも でか⭐の 賞を 見られるように、さいごまで だれも もっていなければ 1人目に もたせる
+        const orig = GameManager.prototype.applyBonusAwards;
+        GameManager.prototype.applyBonusAwards = function () {
+          window.__heldNaturally = this.bigStarHolder !== null;
+          if (this.gimmicks.bigStar && !this.players.has(this.bigStarHolder)) this.bigStarHolder = 'p0';
+          window.__holder = this.players.get(this.bigStarHolder).name;
+          window.__before = Object.fromEntries([...this.players.values()].map((p) => [p.name, p.score]));
+          return orig.call(this);
+        };
+      });
+    });
+    await setup(page, { names: ['あか', 'あお'], types: ['human', 'cpu'], maxTurns: 6, gimmicks: ['bigStar'] });
+    const cards = [];
+    const start = Date.now();
+    while (Date.now() - start < 150000) {
+      if (await page.locator('#final-stage').isVisible() && await page.locator('#result-overlay').isVisible()) break;
+      if (await page.locator('#bonus-stage').isVisible()) {
+        const c = await page.evaluate(() => {
+          const card = document.getElementById('bonus-card');
+          return { title: card.querySelector('.bonus-title')?.textContent, plus: card.querySelector('.bonus-plus')?.textContent,
+            desc: card.querySelector('.bonus-desc')?.textContent, winners: [...card.querySelectorAll('.bonus-winner')].map((e) => e.textContent) };
+        });
+        if (c.title && (!cards.length || cards[cards.length - 1].title !== c.title)) {
+          cards.push(c);
+          if (c.title === 'でか⭐' && process.env.SCRATCH) { await sleep(700); await page.screenshot({ path: `${process.env.SCRATCH}/bonus-big-star.png` }); }
+        }
+        await sleep(450);
+        await page.locator('#bonus-next-btn').click({ timeout: 1000 }).catch(() => {});
+        continue;
+      }
+      if (await coverVisible(page)) { await tapCover(page); continue; }
+      if (await calmShown(page)) { await passCalm(page); continue; }
+      if (await targetPadShown(page)) { await sleep(450); await page.locator('.target-btn').first().click({ timeout: 1000 }).catch(() => {}); continue; }
+      if (await enabledActions(page).count() > 0) {
+        const shoot = page.locator('.action-btn[data-action=shoot]:not([disabled])');
+        await (await shoot.count() ? shoot : page.locator('.action-btn[data-action=charge]')).click({ timeout: 1000 }).catch(() => {});
+        await sleep(150);
+        continue;
+      }
+      await sleep(150);
+    }
+    assert(await page.locator('#final-stage').isVisible(), '順位が出ない');
+    const holder = await page.evaluate(() => window.__holder);
+    const big = cards.find((c) => c.title === 'でか⭐');
+    assert(big, `でか⭐の 賞が 出ない: ${cards.map((c) => c.title).join(',')}`);
+    assert(big.plus === '⭐+3' && big.winners.join(',') === holder && big.desc === 'さいごに でか⭐を もっていた', `でか⭐の 賞が ちがう: ${JSON.stringify(big)}（もっていた人 ${holder}）`);
+    assert(cards.filter((c) => c !== big).every((c) => c.plus === '⭐+1' && /（\d+かい）$/.test(c.desc)), `ほかの 賞が ⭐+1 ではない: ${JSON.stringify(cards)}`);
+    // さいごの ⭐ = 発表の前 + もらった賞の ⭐
+    const before = await page.evaluate(() => window.__before);
+    const rows = await page.locator('.result-row').evaluateAll((els) => Object.fromEntries(els.map((e) => [e.querySelector('.result-player').textContent, Number(e.querySelector('.result-score').textContent.replace('⭐', ''))])));
+    for (const [name, score] of Object.entries(rows)) {
+      const plus = cards.filter((c) => c.winners.includes(name)).reduce((n, c) => n + Number(c.plus.replace('⭐+', '')), 0);
+      assert(score === before[name] + plus, `${name} の ⭐ が ちがう: ${before[name]} + ${plus} ≠ ${score}`);
+    }
+    const text = await logText(page);
+    assert(text.includes(`🌟 でか⭐: ${holder} ⭐+3`), 'ログに でか⭐の 賞が ない');
+    // 当たりが あった 試合なら、さいしょの 当たりで でか⭐を ゲット
+    const hit = /あたった！|つらぬいた！/.test(text);
+    if (hit) assert(text.includes('でか⭐を ゲット！'), '当たったのに でか⭐を ゲット が ログにない');
+    assert(!text.includes('ひろった'), 'でか⭐を ひろう ログが のこっている');
+    console.log(`  (賞: ${cards.map((c) => `${c.title} ${c.plus}`).join('・')}、もっていた人 ${holder}${(await page.evaluate(() => window.__heldNaturally)) ? '（あてて ゲット）' : '（テストで もたせた）'})`);
+  },
+
+  // 5つの ボタンが 1行に ならび、スマホの 縦でも iPad でも 押せる 大きさで、名前と 書き方が とちゅうで おれない。
+  // ラストスパートの 書き方（パワーアップ）と、2たく（ためる・⭐）でも おなじ
+  async fiveButtonsFit(page) {
+    page.on('dialog', (d) => d.accept().catch(() => {}));
+    for (const [w, h] of [[390, 844], [360, 740], [844, 390], [744, 1133], [820, 1180], [1180, 820], [1366, 1024]]) {
+      const size = `${w}x${h}`;
+      await page.setViewportSize({ width: w, height: h });
+      await setup(page, { names: ['おじいちゃんだよ', 'ママ', 'たろう', 'はなこ'], types: ['human', 'cpu', 'cpu', 'cpu'], maxTurns: 8 });
+      await waitForChoice(page);
+      await sleep(450);
+      const measure = () => page.evaluate(() => {
+        const btns = [...document.querySelectorAll('#action-buttons .action-btn')].filter((b) => getComputedStyle(b).display !== 'none');
+        const rs = btns.map((b) => b.getBoundingClientRect());
+        return {
+          actions: btns.map((b) => b.dataset.action),
+          oneRow: rs.every((r) => Math.abs(r.top - rs[0].top) < 1),
+          inside: rs.every((r) => r.left >= 0 && r.right <= innerWidth + 0.5 && r.bottom <= innerHeight + 0.5),
+          minW: Math.min(...rs.map((r) => r.width)), minH: Math.min(...rs.map((r) => r.height)),
+          fits: btns.every((b) => [...b.querySelectorAll('.action-name, .action-note')].every((e) => e.scrollWidth <= e.clientWidth + 1)),
+          ...window.__wordsWhole(btns.flatMap((b) => [...b.querySelectorAll('.action-name, .action-note')])),
+          board: document.getElementById('game-canvas').getBoundingClientRect().width,
+        };
+      });
+      const normal = await measure();
+      assert(normal.actions.join(',') === 'charge,shoot,pierce,guard,reflect', `${size}: ボタンが ちがう: ${normal.actions.join(',')}`);
+      assert(normal.oneRow && normal.inside, `${size}: ボタンが 1行に ならばないか 画面から はみ出す`);
+      assert(normal.minW >= 56 && normal.minH >= 56, `${size}: ボタンが 小さすぎる (${Math.round(normal.minW)}x${Math.round(normal.minH)})`);
+      assert(normal.fits && normal.wordsWhole, `${size}: ボタンの ことばが はみ出すか おれている: ${normal.broken.join(' / ')}`);
+      if (process.env.SCRATCH) await page.screenshot({ path: `${process.env.SCRATCH}/buttons-${size}.png` });
+      // ラストスパートの 書き方（ぜんぶ パワーアップ、まもるは すみの 札つき）にしても はみ出さず、おれない
+      await page.evaluate(() => {
+        for (const u of Stage.powerUps(SPURT_BONUS)) {
+          const b = document.querySelector(`.action-btn[data-action=${u.type}]`);
+          b.classList.add('powered');
+          const note = b.querySelector('.action-note');
+          note.textContent = u.note;
+          if (u.type === 'guard') {
+            const s = document.createElement('span');
+            s.className = 'note-sub';
+            s.textContent = 'あと ';
+            const gw = document.createElement('span');
+            gw.className = 'gw';
+            gw.textContent = 'かい';
+            s.append('2', gw);
+            note.append(s);
+          }
+        }
+      });
+      await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+      const spurt = await measure();
+      assert(spurt.oneRow && spurt.inside && spurt.fits && spurt.wordsWhole, `${size}: スパートの ボタンが はみ出すか おれている: ${spurt.broken.join(' / ')}`);
+      if (process.env.SCRATCH) await page.screenshot({ path: `${process.env.SCRATCH}/buttons-spurt-${size}.png` });
+      // 2たく（ためる と ⭐）：2つが 大きく、盤は 小さく ならない
+      const calm = await page.evaluate(async () => {
+        const panel = document.getElementById('action-panel');
+        const before = document.getElementById('game-canvas').getBoundingClientRect().width;
+        panel.classList.add('calm');
+        const star = document.querySelector('.action-btn[data-action=star] .action-note');
+        star.textContent = Stage.starNote(1);
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const btns = [...document.querySelectorAll('#action-buttons .action-btn')].filter((b) => getComputedStyle(b).display !== 'none');
+        const out = { actions: btns.map((b) => b.dataset.action), minW: Math.min(...btns.map((b) => b.getBoundingClientRect().width)),
+          fits: btns.every((b) => [...b.querySelectorAll('.action-name, .action-note')].every((e) => e.scrollWidth <= e.clientWidth + 1)),
+          ...window.__wordsWhole(btns.flatMap((b) => [...b.querySelectorAll('.action-name, .action-note')])),
+          before, after: document.getElementById('game-canvas').getBoundingClientRect().width };
+        panel.classList.remove('calm');
+        return out;
+      });
+      assert(calm.actions.join(',') === 'charge,star', `${size}: 2たくの ボタンが ちがう: ${calm.actions.join(',')}`);
+      assert(calm.minW >= w * 0.4 && calm.fits && calm.wordsWhole, `${size}: 2たくの ボタンが 小さいか はみ出す (${Math.round(calm.minW)}px)`);
+      assert(calm.after >= calm.before - 1, `${size}: 2たくで 盤が 小さくなる (${Math.round(calm.before)} → ${Math.round(calm.after)}px)`);
+    }
+  },
 };
 
 // 一覧の のこりの まもる（ターンの はじめ）。ログの 行動も いっしょに
@@ -1371,6 +1745,7 @@ const guardNow = (page) => page.evaluate(() => {
     turn: Number(document.getElementById('turn-info').textContent.match(/ターン (\d+)/)[1]),
     name: document.getElementById('chooser-name').textContent,
     spurt: !document.getElementById('spurt-badge').classList.contains('hidden'),
+    ammo: document.getElementById('ammo-display').textContent,
     listN: item ? Number(item.dataset.guards) : NaN,
     chooserN: Number(gd.dataset.guards), chooserText: gd.innerText,
     main: [...note.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join(''),
@@ -1420,18 +1795,23 @@ const headerNow = (page) => page.evaluate(async () => {
   return out;
 });
 
-// 人間の たまを 毎ターンの はじめに 1こにする（page.goto より前に呼ぶ）
+// 人間の たまを 毎ターンの はじめ（移動の前）に ammo こにする（page.goto より前に呼ぶ）。
+// とちゅうで かえるときは setHumanAmmo（つぎの ターンから）
 async function ammoOneEachTurn(page, ammo = 1) {
   await page.addInitScript((n) => {
+    window.__humanAmmo = n;
     document.addEventListener('DOMContentLoaded', () => {
       const orig = GameManager.prototype.applyMoves;
       GameManager.prototype.applyMoves = function (...args) {
-        for (const p of this.players.values()) if (!p.isCPU) p.ammo = n;
+        for (const p of this.players.values()) if (!p.isCPU) p.ammo = window.__humanAmmo;
         return orig.apply(this, args);
       };
     });
   }, ammo);
 }
+const setHumanAmmo = (page, n) => page.evaluate((x) => { window.__humanAmmo = x; }, n);
+const turnNow = async (page) => Number(((await page.locator('#turn-info').innerText()).match(/ターン (\d+)/) || [0, 0])[1]);
+const logLines = async (page) => (await logText(page)).split('\n');
 
 // いまの 行動ボタンの ようす（書いてあること・🔥・押せるか）。
 // note は 大きな書き方だけ、sub は その下の 小さな行（まもるの のこりの数。ラストスパートのとき）
@@ -1473,6 +1853,32 @@ const browser = await chromium.launch({ channel: 'chrome' });
 let failed = 0;
 for (const name of names) {
   const context = await browser.newContext({ viewport: { width: 1180, height: 820 } });
+  // ことばが とちゅうで おれていないか（「ふせいだ／ら」「たま／+1」）。文字は ことばの きれめ（空白）でだけ おれるはず。
+  // els の 中の 文字（じかに 入っている 文字だけ）を 空白で わけて、1つの ことばが 2行に またがっていたら おれている。{ wordsWhole, broken }
+  await context.addInitScript(() => {
+    window.__wordsWhole = (els) => {
+      const broken = [];
+      for (const e of els) {
+        if (!e.getClientRects().length) continue; // かくれている
+        const fs = parseFloat(getComputedStyle(e).fontSize);
+        for (const node of e.childNodes) {
+          if (node.nodeType !== 3) continue;
+          let i = 0;
+          for (const word of node.textContent.split(' ')) {
+            if (word) {
+              const r = document.createRange();
+              r.setStart(node, i);
+              r.setEnd(node, i + word.length);
+              const tops = [...r.getClientRects()].filter((q) => q.width > 0).map((q) => q.top);
+              if (tops.length && Math.max(...tops) - Math.min(...tops) > fs * 0.5) broken.push(word);
+            }
+            i += word.length + 1;
+          }
+        }
+      }
+      return { wordsWhole: broken.length === 0, broken };
+    };
+  });
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));

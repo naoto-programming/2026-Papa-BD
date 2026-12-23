@@ -132,8 +132,16 @@
 
   /* 行動選択パネル（下部） */
   #action-panel{background-color:var(--heat-panel);border-top:2px solid var(--heat-line);flex-shrink:0;padding:8px 8px max(8px, env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:6px;transition:background-color 1.2s ease,border-color 1.2s ease}
-  #action-buttons{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+  /* 行動ボタンは 5つ（ためる・うつ・つらぬく・まもる・はねかえす）を 1行に。⭐ に かえる は だれとも ならんでいない ターンだけ */
+  #action-buttons{display:grid;grid-template-columns:repeat(5,1fr);gap:8px}
   #action-panel.targeting #action-buttons{display:none}
+  .action-btn[data-action=star]{display:none}
+  /* だれとも ならんでいない ターン（みんなの前で えらぶ）：🔋 ためる と ⭐ に かえる の 2つを 大きく（ボタンの 中身は おなじ 大きさなので 盤は ちぢまない） */
+  #action-panel.calm #action-buttons{grid-template-columns:repeat(2,1fr)}
+  #action-panel.calm .action-btn{display:none}
+  #action-panel.calm .action-btn[data-action=charge],#action-panel.calm .action-btn[data-action=star]{display:flex}
+  .action-btn[data-action=star]{border-color:#7a6320;background:linear-gradient(180deg,#2a2410,#17140a)}
+  .action-btn[data-action=star] .action-note{color:#feca57}
   .action-btn{padding:10px 6px;border:2px solid #2a2a3a;border-radius:12px;background:#1a1a25;color:#eee;font-size:13px;cursor:pointer;transition:all .15s;display:flex;flex-direction:column;align-items:center;gap:3px;min-height:92px;justify-content:center;-webkit-tap-highlight-color:transparent;position:relative;overflow:hidden}
   .action-btn::before{content:'';position:absolute;inset:0;background:linear-gradient(180deg,transparent,rgba(255,255,255,.03));pointer-events:none}
   .action-btn:active{transform:scale(.96)}
@@ -144,7 +152,8 @@
   .action-btn.unusable .action-note{color:#ff6b81}
   .action-icon{font-size:34px;line-height:1.1;filter:drop-shadow(0 2px 4px rgba(0,0,0,.5))}
   .action-name{font-weight:900;font-size:18px}
-  .action-note{font-size:13px;color:#9aa;font-weight:700;text-align:center;line-height:1.25;word-break:keep-all;overflow-wrap:anywhere}
+  .action-note{font-size:13px;color:#9aa;font-weight:700;text-align:center;line-height:1.25;word-break:keep-all;overflow-wrap:anywhere;text-wrap:balance}
+  /* 2行に なるときは 行の 長さを そろえる（「ふせいだら たま／+1」ではなく「ふせいだら／たま+1」。+ の まえでも おれるため） */
   /* ラストスパート：使える わざは パワーアップ。🔥 と ほのおの ふちで、つよくなったことを 黄色で書く */
   .action-btn.powered{border-color:#ff9f1a;background:linear-gradient(180deg,#43180a,#200b07);box-shadow:0 0 14px rgba(255,120,30,.5),inset 0 0 18px rgba(255,90,20,.28)}
   .action-btn.powered::after{content:'🔥';position:absolute;top:5px;right:7px;font-size:18px;line-height:1;filter:drop-shadow(0 0 4px rgba(255,140,30,.9))}
@@ -154,6 +163,10 @@
      書き方の下に 1行 足すと ボタンが のびて 盤が小さくなるので、すみに はる */
   .note-sub{position:absolute;top:4px;left:4px;font-size:10px;font-weight:900;line-height:1;white-space:nowrap;padding:2px 4px;border-radius:999px;color:#fff;background:rgba(20,10,40,.7);border:1px solid #c9c3ff;text-shadow:none}
   .action-btn.powered .action-note .note-sub{font-size:10px;color:#fff;text-shadow:none}
+  /* ボタンが 5つに なって せまい 画面（iPad の 縦持ちなど）では「あと 2」だけ（まん中の 絵に かさならないように） */
+  @media (max-width: 900px) {
+    .note-sub .gw{display:none}
+  }
   #player-stats-display{display:flex;justify-content:center;align-items:center;gap:20px;padding:8px;background:#12121a;border-radius:10px;border:1px solid #2a2a3a}
   #player-stats-display.idle{visibility:hidden}
   #ammo-display{color:#48dbfb;letter-spacing:2px}
@@ -288,18 +301,22 @@
   @keyframes vs-mark{0%,24%{transform:scale(3) rotate(-14deg);opacity:0}32%{transform:scale(.86) rotate(-8deg);opacity:1}37%{transform:scale(1.12) rotate(-8deg)}42%{transform:rotate(-8deg)}45%{transform:translate(-4px,3px) rotate(-8deg)}48%{transform:translate(4px,-3px) rotate(-8deg)}51%{transform:translate(-2px,1px) rotate(-8deg)}54%,86%{transform:rotate(-8deg);opacity:1}100%{transform:scale(1.5) rotate(-8deg);opacity:0}}
   @keyframes vs-bolt{0%,28%{opacity:0}31%{opacity:1}35%{opacity:.25}39%{opacity:1}46%{opacity:.5}50%,86%{opacity:1}100%{opacity:0}}
 
-  /* わざ パワーアップ！（ラストスパートの帯のあと）：ほのおの ふちの カードが ぽんと出て、4つの わざが 順番に ぴょん */
+  /* わざ パワーアップ！（ラストスパートの帯のあと）：ほのおの ふちの カードが ぽんと出て、5つの わざが 順番に ぴょん */
   .power{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:12px;background:radial-gradient(ellipse at center,rgba(30,4,0,.7),rgba(30,4,0,.25) 70%,transparent);animation:power-bg var(--d) ease both}
-  .power-card{position:relative;width:min(94vw,780px);padding:12px clamp(10px,2.4vw,22px) 16px;border-radius:18px;text-align:center;background:repeating-linear-gradient(-60deg,rgba(255,211,42,.06) 0 18px,transparent 18px 36px),linear-gradient(180deg,#4a0d06,#1c0604);border:4px solid #ffd32a;box-shadow:0 0 0 4px var(--ink),0 0 50px rgba(255,120,30,.8),inset 0 0 30px rgba(255,80,20,.4);animation:power-card var(--d) cubic-bezier(.2,.9,.3,1) both}
+  .power-card{position:relative;width:min(94vw,900px);padding:12px clamp(10px,2.4vw,22px) 16px;border-radius:18px;text-align:center;background:repeating-linear-gradient(-60deg,rgba(255,211,42,.06) 0 18px,transparent 18px 36px),linear-gradient(180deg,#4a0d06,#1c0604);border:4px solid #ffd32a;box-shadow:0 0 0 4px var(--ink),0 0 50px rgba(255,120,30,.8),inset 0 0 30px rgba(255,80,20,.4);animation:power-card var(--d) cubic-bezier(.2,.9,.3,1) both}
   .power-head{display:inline-block;font-size:clamp(28px,6vw,54px);font-weight:900;font-style:italic;line-height:1.15;white-space:nowrap;color:#fff;padding:0 .2em;transform:skewX(-6deg);text-shadow:3px 0 #7a0010,-3px 0 #7a0010,0 3px #7a0010,0 -3px #7a0010,2px 2px #7a0010,-2px -2px #7a0010,2px -2px #7a0010,-2px 2px #7a0010,6px 7px 0 #7a0010,0 0 26px rgba(255,211,42,.85)}
-  .power-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:clamp(6px,1.4vw,12px);margin-top:8px}
+  .power-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:clamp(6px,1.4vw,12px);margin-top:8px}
   .power-tile{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;padding:10px 4px 12px;border-radius:12px;border:3px solid #ff9f1a;background:rgba(0,0,0,.4);box-shadow:inset 0 -10px 22px rgba(255,90,20,.3);animation:power-tile var(--d) cubic-bezier(.34,1.56,.64,1) both;animation-delay:calc(var(--i) * 60ms)}
   .power-tile::after{content:'UP!';position:absolute;top:-10px;right:-6px;font-size:13px;font-weight:900;font-style:italic;color:var(--ink);background:#ffd32a;padding:2px 7px;border-radius:999px;box-shadow:0 0 0 2px var(--ink);transform:rotate(10deg)}
   .power-icon{font-size:clamp(32px,5.4vw,48px);line-height:1.1}
   .power-name{font-size:clamp(15px,2.2vw,20px);font-weight:900;color:#fff}
-  .power-note{font-size:clamp(18px,2.9vw,28px);font-weight:900;line-height:1.2;color:#ffd32a;word-break:keep-all;overflow-wrap:anywhere;text-shadow:2px 2px 0 #7a0010,0 0 12px rgba(255,140,30,.7)}
-  @media (max-width: 600px) {
-    .power-grid{grid-template-columns:1fr 1fr;gap:10px}
+  .power-note{font-size:clamp(18px,2.4vw,26px);font-weight:900;line-height:1.2;color:#ffd32a;word-break:keep-all;overflow-wrap:anywhere;text-wrap:balance;text-shadow:2px 2px 0 #7a0010,0 0 12px rgba(255,140,30,.7)}
+  /* せまい画面は 3つと 2つの 2だん（下の だんは まん中に） */
+  @media (max-width: 700px) {
+    .power-grid{grid-template-columns:repeat(6,1fr);gap:8px 6px}
+    .power-tile{grid-column:span 2;padding:10px 2px 12px}
+    .power-tile:nth-child(4){grid-column:2 / span 2}
+    .power-note{font-size:min(18px,4.8vw)}
   }
   @keyframes power-bg{0%{opacity:0}10%{opacity:1}85%{opacity:1}100%{opacity:0}}
   @keyframes power-card{0%{transform:scale(.25) rotate(-10deg);opacity:0}10%{transform:scale(1.06) rotate(2deg);opacity:1}15%{transform:scale(1) rotate(0)}86%{transform:scale(1);opacity:1}100%{transform:translateY(-30px) scale(.92);opacity:0}}
@@ -466,10 +483,18 @@
     .pip{width:12px;height:9px}
     .pip.now{height:15px}
     .gauge-flag{font-size:15px}
-    /* ボタンが せまいので、パワーアップの書き方と 🔥 を 少し小さく（「ふせいだら」が1行に入るように） */
-    .action-btn.powered .action-note{font-size:13px}
+    /* ボタンが 5つで せまいので、すきまと 文字を 小さく（「はねかえす」「ふせいだら」が 1行に 入るように）。🔥 も 小さく。
+       ラストスパートの まもるの のこりの数は 上の 🛡️ の 数で 見えるので、ボタンの すみの 札は 出さない */
+    #action-buttons{gap:4px}
+    .action-btn{padding:8px 1px;border-radius:10px}
+    .action-icon{font-size:30px}
+    .action-name{font-size:min(18px,3.2vw)}
+    .action-note,.action-btn.powered .action-note{font-size:min(13px,3.1vw)}
     .action-btn.powered::after{top:3px;right:3px;font-size:14px}
-    .action-btn.powered .action-note .note-sub{top:3px;left:3px}
+    .action-btn .action-note .note-sub{display:none}
+    /* ⭐ に かえる ターンは ボタンが 2つで ひろいので ふつうの 大きさ */
+    #action-panel.calm .action-name{font-size:18px}
+    #action-panel.calm .action-note{font-size:13px}
     #timer{font-size:24px;min-width:52px}
     #timer.no-limit{display:none}
     /* ギミックの チップは 小さく。選ぶ画面の のこりの まもるは 数だけ（🛡️ 2） */
@@ -508,7 +533,7 @@
     <div id="turn-box">
       <span id="turn-info">ターン 1 / 8</span>
       <div id="turn-gauge" aria-hidden="true"></div>
-      <span id="spurt-badge" class="hidden">🔥 <span class="badge-long">ラストスパート </span>⭐2ばい</span>
+      <span id="spurt-badge" class="hidden">🔥 <span class="badge-long">ラストスパート </span>わざUP</span>
     </div>
     <div id="timer" class="no-limit">0.0</div>
   </div>
@@ -554,6 +579,11 @@
         <span class="action-name">うつ</span>
         <span class="action-note">たま 1こ</span>
       </button>
+      <button class="action-btn" data-action="pierce" type="button">
+        <span class="action-icon">⚡</span>
+        <span class="action-name">つらぬく</span>
+        <span class="action-note">たま 2こ</span>
+      </button>
       <button class="action-btn" data-action="guard" type="button">
         <span class="action-icon">🛡️</span>
         <span class="action-name">まもる</span>
@@ -564,9 +594,15 @@
         <span class="action-name">はねかえす</span>
         <span class="action-note">たま 2こ</span>
       </button>
+      <!-- だれとも ならんでいない ターンだけ（ためる と 2つで 出す） -->
+      <button class="action-btn" data-action="star" type="button">
+        <span class="action-icon">⭐</span>
+        <span class="action-name">ほしに かえる</span>
+        <span class="action-note">たま 1こ → ⭐1</span>
+      </button>
     </div>
     <div id="target-pad">
-      <div id="target-title">だれを うつ？</div>
+      <div id="target-title">だれを ねらう？</div>
       <div id="target-buttons"></div>
       <button id="target-cancel" type="button">やめる</button>
     </div>
@@ -636,18 +672,14 @@
         <li>たて・よこに ならんだ 人と たたかえる。ならんだ 人は タブレットを うけとって、こっそり えらぼう。</li>
         <li>🔋 ためる：たまが 1こ ふえる（3こまで）</li>
         <li>🔫 うつ：たま 1こで あいてを ねらう</li>
+        <li>⚡ つらぬく：たま 2こ。まもるを わって あたる（はねかえすには かえされる）</li>
         <li>🛡️ まもる：たまを ふせぐ（つづけて 2かいまで）</li>
         <li>🔁 はねかえす：たま 2こで、きた たまを うった人に かえす</li>
-        <li>あてたら ⭐+1。盤の ⭐ を ひろっても ⭐+1。</li>
-        <li>🔥 さいごの 2ターンは ラストスパート！ ひろった ⭐ は 2ばい。わざも パワーアップ：
-          <ul class="rules-power">
-            <li>🔋 ためる：たま +2</li>
-            <li>🔫 うつ：あてたら ⭐3</li>
-            <li>🛡️ まもる：ふせいだら ⭐+1</li>
-            <li>🔁 はねかえす：たま 1こ</li>
-          </ul>
+        <li>あてたら ⭐+1。👑 1いじゃない 人が 1いの 人に あてたら もう ⭐+1！</li>
+        <li>だれとも ならんでいない ときは、🔋 ためる（たま +1）か ⭐ ほしに かえる（たま 1こ → ⭐1）を えらべるよ。みんなに 見えても だいじょうぶ。</li>
+        <li>🔥 さいごの 2ターンは ラストスパート！ みんな だれかと たいけつ。わざも パワーアップ：
+          <ul id="rules-power" class="rules-power"></ul>
         </li>
-        <li>🏁 さいごの ターンは みんな だれかと たいけつ！</li>
         <li>おわったら ボーナス⭐の はっぴょうが あるよ。</li>
         <li>🎛️ ギミック（はじめの がめんで オンに したときだけ）：
           <ul id="rules-gimmicks" class="rules-gimmicks"></ul>

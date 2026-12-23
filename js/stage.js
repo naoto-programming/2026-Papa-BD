@@ -15,11 +15,12 @@ class Stage {
   // ---------- 決まりごと（DOM を使わない。テストあり） ----------
 
   // ターンのはじめのコール。さいご > ラストスパート > スタート > ふつう の順に優先する。
-  // bonus（SPURT_BONUS）を渡すと、ラストスパートのコールに わざ パワーアップ（powers）をつける
+  // bonus（SPURT_BONUS）を渡すと、ラストスパートのコールに わざ パワーアップ（powers）をつける。
+  // ラストスパートは のこりの ターン ぜんぶ みんな だれかと たいけつ（2026-12-23 から ⭐2ばい は なし）
   static callFor(currentTurn, maxTurns, spurtTurns, bonus = null) {
     if (currentTurn === maxTurns - 1) return { kind: 'final', text: 'ファイナル ターン！', sub: 'さいごは みんな たいけつ！' };
     if (currentTurn === maxTurns - spurtTurns) {
-      const c = { kind: 'spurt', text: '🔥 ラストスパート！', sub: '⭐2ばい' };
+      const c = { kind: 'spurt', text: '🔥 ラストスパート！', sub: `のこり ${spurtTurns}ターン みんな たいけつ！` };
       if (bonus) c.powers = Stage.powerUps(bonus);
       return c;
     }
@@ -27,14 +28,17 @@ class Stage {
     return { kind: 'round', text: `ターン ${currentTurn + 1}`, sub: '' };
   }
 
-  // ラストスパートで つよくなる わざ（ボタンの順）。bonus は SPURT_BONUS の形。
-  // note はボタンと「わざ パワーアップ！」のカードに そのまま出す
+  // ラストスパートで つよくなる わざ（ボタンの順）。bonus は SPURT_BONUS の形（chargeGain・hitPoints・guardAmmo）。
+  // note はボタン・「わざ パワーアップ！」のカード・あそびかた に そのまま出す（せまい ボタンに 入るように みじかく）。
+  // うつ・つらぬく・はねかえす は 当てたら（はねかえすは はねかえした たまが 当たったら）⭐、まもるは ふせいだら たまが ふえる
   static powerUps(bonus) {
+    const hit = `あてたら ⭐${bonus.hitPoints}`;
     return [
       { type: 'charge', icon: '🔋', name: 'ためる', note: `たま +${bonus.chargeGain}` },
-      { type: 'shoot', icon: '🔫', name: 'うつ', note: `あてたら ⭐${bonus.hitPoints}` },
-      { type: 'guard', icon: '🛡️', name: 'まもる', note: `ふせいだら ⭐+${bonus.guardPoints}` },
-      { type: 'reflect', icon: '🔁', name: 'はねかえす', note: `たま ${bonus.reflectCost}こ` },
+      { type: 'shoot', icon: '🔫', name: 'うつ', note: hit },
+      { type: 'pierce', icon: '⚡', name: 'つらぬく', note: hit },
+      { type: 'guard', icon: '🛡️', name: 'まもる', note: `ふせいだら たま+${bonus.guardAmmo}` },
+      { type: 'reflect', icon: '🔁', name: 'はねかえす', note: hit },
     ];
   }
 
@@ -156,22 +160,70 @@ class Stage {
     const head = `🎲 ハプニング！ ${h.emoji} ${h.name}`;
     const d = detail || {};
     let what = h.desc;
-    if (h.key === 'starRain') {
-      const n = (d.stars || []).length;
-      what = n ? `⭐が ${n}こ ふってきた！` : '⭐は ふってこなかった…';
-    } else if (h.key === 'fullAmmo') what = 'みんなの たまが まんたんに なった！';
+    if (h.key === 'double') what = `この ターンは ⭐が ぜんぶ ${d.multiplier || 2}ばい！`;
+    else if (h.key === 'fullAmmo') what = 'みんなの たまが まんたんに なった！';
     else if (h.key === 'shuffle') what = 'みんなの ばしょが いれかわった！';
     else if (h.key === 'comeback') what = `${(d.winners || []).map(nameOf).join('・')} に ⭐+${d.points}！`;
     return [head, what];
   }
 
-  // ⭐ を ひろったときの ログ（でか⭐ は 🌟）
-  static pickupLog(name, k) {
-    return k.big ? `🌟 ${name} が でか⭐を ひろった！ +${k.points}` : `⭐ ${name} が ほしを ひろった！ +${k.points}`;
+  // たまボックスを ひろったときの ログ（盤の ⭐ は 2026-12-23 で なくなった）
+  static boxLog(name, b) { return `📦 ${name} が たまボックスを ひろった！ たま +${b.gain}`; }
+
+  // ---------- けっかの ログ・ボーナス⭐・けっか画面（2026-12-23。DOM を使わない。テストあり） ----------
+
+  // 当たり 1つぶんの ログ（[{ type, text }]。type は ログの色）。h は result.hits の1つ、nameOf は id → 名前。
+  // つらぬく（h.pierce）・まもりを わった（h.brokeGuard）・1いボーナス（h.bounty。h.points の なかみ）・
+  // ラストスパートの まもるで ふえた たま（h.gain）も 書く。1いボーナスは べつの行にして、⭐ の数は 2行で h.points に なる
+  static hitLogs(h, nameOf) {
+    const s = nameOf(h.shooterId), t = nameOf(h.targetId);
+    const tama = h.pierce ? 'つらぬく たま' : 'たま';
+    if (h.kind === 'blocked') return [{ type: 'block', text: `🛡️ ${t} が ${s} の たまを ふせいだ！${h.gain ? ` たま+${h.gain}` : ''}` }];
+    if (h.kind === 'reflect') return [{ type: 'reflect', text: `🔁 ${t} が ${s} の ${tama}を はねかえした！` }];
+    const bounty = h.bounty || 0;
+    const plus = `⭐+${(h.points || 0) - bounty}`;
+    let text;
+    if (h.byReflection) text = `💥 ${s} が はねかえした たまが ${t} に あたった！ ${plus}`;
+    else if (h.brokeGuard) text = `💥 ${s} が ${t} の まもりを つらぬいた！ ${plus}`;
+    else text = `${h.pierce ? '⚡' : '💥'} ${s} の ${tama}が ${t} に あたった！ ${plus}`;
+    const lines = [{ type: 'hit', text }];
+    if (bounty) lines.push({ type: 'hit', text: `👑 ${s} は 1いに あてた！ ⭐+${bounty}` });
+    return lines;
   }
 
-  // たまボックスを ひろったときの ログ
-  static boxLog(name, b) { return `📦 ${name} が たまボックスを ひろった！ たま +${b.gain}`; }
+  // だれとも ならんでいない ターンに たまを ⭐ に かえたときの ログ。s は result.stars の1つ（{ id, points }）
+  static starLog(name, s) { return `⭐ ${name} は たまを ⭐に かえた！ ⭐+${s.points}`; }
+
+  // ⭐ に かえる ボタンの 書き方（mult は このターンの ⭐ の 倍率）
+  static starNote(mult) { return `たま 1こ → ⭐${mult}`; }
+
+  // でか⭐ が うつったときの ログ（move は result.bigStarMove。うつらなければ ''）
+  static bigStarLog(move, nameOf) {
+    if (!move) return '';
+    if (move.from === null || move.from === undefined) return `🌟 ${nameOf(move.to)} が でか⭐を ゲット！`;
+    return `🌟 ${nameOf(move.to)} が ${nameOf(move.from)} から でか⭐を うばった！`;
+  }
+
+  // じどうで きまった 人の お知らせ（ログにも 出す）。どれも 名前の ならび
+  static autoNotes({ unaligned = [], full = [], onlyCharge = [] } = {}) {
+    const notes = [];
+    if (unaligned.length) notes.push(`${unaligned.join('・')} は だれとも ならんでいないので じどうで ためる`);
+    if (full.length) notes.push(`${full.join('・')} は たまが いっぱいなので たま1こを ⭐に かえる`);
+    if (onlyCharge.length) notes.push(`${onlyCharge.join('・')} は ためるしか できないので じどうで ためる`);
+    return notes;
+  }
+
+  // だれとも ならんでいない人が みんなの前で えらぶときの お知らせ
+  static calmHint(names) { return `${names.join('・')} は だれとも ならんでいない！ ためる？ ⭐に かえる？`; }
+
+  // ボーナス⭐はっぴょうの もらえる ⭐（賞ごとの points。でか⭐ は +3）
+  static awardPlus(a) { return `⭐+${Number.isFinite(a.points) ? a.points : 1}`; }
+
+  // 賞の せつめい。かぞえた賞は 回数も（でか⭐ の value は ⭐ の数なので 書かない）
+  static awardDesc(a) { return a.key === 'bigStar' ? a.desc : `${a.desc}（${a.value}かい）`; }
+
+  // けっか画面の 1人ぶんの 数（あつめた は たまを ⭐ に かえた回数）
+  static resultStats(p) { return `あてた ${p.landedCount}・あてられた ${p.hitCount}・あつめた ${p.gatherCount || 0}`; }
 
   static reducedMotion() {
     return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
@@ -252,7 +304,7 @@ class Stage {
   }
 
   // 「わざ パワーアップ！」のカード。items は powerUps() の形（アイコン・わざの名前・つよくなったこと）。
-  // カードが ぽんと出て、4つの わざが 順番に ぴょん。hold ミリ秒たったら resolve する
+  // カードが ぽんと出て、5つの わざが 順番に ぴょん。hold ミリ秒たったら resolve する
   powerUp(items) {
     const t = Stage.TIMES.power;
     const root = Stage.div('power');

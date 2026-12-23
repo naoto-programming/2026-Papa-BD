@@ -5,7 +5,8 @@ const E = require('../js/engine.js');
 test('engine module exports the game classes', () => {
   for (const k of ['SeededRandom', 'TurnResolver', 'GameManager']) assert.equal(typeof E[k], 'function');
   assert.deepEqual(E.DIRECTIONS, ['up', 'down', 'left', 'right']);
-  assert.deepEqual(E.ACTION_COSTS, { charge: 0, shoot: 1, guard: 0, reflect: 2 });
+  assert.deepEqual(E.ACTION_COSTS, { charge: 0, shoot: 1, pierce: 2, guard: 0, reflect: 2, star: 1 });
+  assert.deepEqual([E.CALM_STAR, E.BOUNTY_POINTS], [1, 1]);
   assert.deepEqual([E.MAX_AMMO, E.START_AMMO, E.LAST_SPURT_TURNS, E.MAX_GUARD_STREAK], [3, 1, 2, 2]);
   assert.deepEqual(E.SHOWDOWN_CHANCE, [1, 0.7, 0.45, 0.2, 0]);
 });
@@ -137,6 +138,77 @@ test('reflect sends the bullet back and the reflector scores', () => {
   assert.deepEqual([g.players.get('p1').blockCount, g.players.get('p1').landedCount], [1, 1]);
 });
 
+// ==================== つらぬく（2026-12-23 ユーザーの希望「ガードは割れるが リフレクトで跳ね返せる 貫通弾」） ====================
+test('つらぬく costs 2 たま, breaks a guard and hits', () => {
+  const g = makeGame([{ pos: { x: 0, y: 3 }, ammo: 3 }, { pos: { x: 3, y: 3 } }]);
+  const r = g.resolveTurn(act({ p0: { type: 'pierce', direction: 'right' }, p1: { type: 'guard' } }));
+  assert.deepEqual(r.hits.map(h => [h.kind, h.shooterId, h.targetId, h.points, !!h.brokeGuard, !!h.pierce]), [['hit', 'p0', 'p1', 1, true, true]]);
+  assert.deepEqual(r.guards, ['p1']);
+  assert.deepEqual([g.players.get('p0').ammo, g.players.get('p0').score, g.players.get('p0').shotCount, g.players.get('p0').landedCount], [1, 1, 1, 1]);
+  assert.deepEqual([g.players.get('p1').hitCount, g.players.get('p1').blockCount, g.players.get('p1').guardStreak], [1, 0, 1]);
+  assert.equal(r.bulletTrails[0].pierce, true);
+  assert.equal(r.bulletTrails[0].end, 'hit');
+});
+
+test('つらぬく hits a player who is not guarding, without breaking anything', () => {
+  const g = makeGame([{ pos: { x: 0, y: 3 }, ammo: 2 }, { pos: { x: 3, y: 3 } }]);
+  const r = g.resolveTurn(act({ p0: { type: 'pierce', direction: 'right' }, p1: { type: 'charge' } }));
+  assert.deepEqual(r.hits.map(h => [h.kind, h.targetId, !!h.brokeGuard]), [['hit', 'p1', false]]);
+  assert.equal(g.players.get('p0').score, 1);
+});
+
+test('はねかえす sends つらぬく back like any other bullet', () => {
+  const g = makeGame([{ pos: { x: 0, y: 3 }, ammo: 2 }, { pos: { x: 3, y: 3 }, ammo: 2 }]);
+  const r = g.resolveTurn(act({ p0: { type: 'pierce', direction: 'right' }, p1: { type: 'reflect' } }));
+  assert.deepEqual(r.hits.map(h => [h.kind, h.targetId, h.shooterId, h.byReflection]), [['reflect', 'p1', 'p0', false], ['hit', 'p0', 'p1', true]]);
+  assert.deepEqual([g.players.get('p0').score, g.players.get('p1').score], [0, 1]);
+  assert.equal(r.bulletTrails[0].isReflected, true);
+});
+
+test('つらぬく and a normal shot meet head-on and cancel', () => {
+  const g = makeGame([{ pos: { x: 0, y: 3 }, ammo: 2 }, { pos: { x: 4, y: 3 }, ammo: 1 }]);
+  const r = g.resolveTurn(act({ p0: { type: 'pierce', direction: 'right' }, p1: { type: 'shoot', direction: 'left' } }));
+  assert.equal(r.hits.length, 0);
+  assert.deepEqual(r.clashes.map(c => [c.x, c.y]), [[2, 3]]);
+});
+
+test('つらぬく needs 2 たま; with less it becomes ためる', () => {
+  const g = makeGame([{ pos: { x: 0, y: 3 }, ammo: 1 }, { pos: { x: 3, y: 3 } }]);
+  assert.deepEqual(g.canUse('p0', 'pierce'), { ok: false, reason: 'ammo' });
+  assert.equal(g.costOf('pierce'), 2);
+  const r = g.resolveTurn(act({ p0: { type: 'pierce', direction: 'right' } }));
+  assert.equal(r.actions.get('p0').type, 'charge');
+  assert.equal(g.players.get('p0').ammo, 2);
+  assert.deepEqual(g.normalizeAction('p0', { type: 'pierce' }), { type: 'charge' });
+  assert.deepEqual(g.normalizeAction('p0', { type: 'pierce', direction: 'right' }), { type: 'pierce', direction: 'right' });
+});
+
+test('last spurt: breaking a guard with つらぬく is worth 3', () => {
+  const g = makeGame([{ pos: { x: 0, y: 3 }, ammo: 2 }, { pos: { x: 3, y: 3 } }]);
+  g.maxTurns = 8; g.currentTurn = 7;
+  const r = g.resolveTurn(act({ p0: { type: 'pierce', direction: 'right' }, p1: { type: 'guard' } }));
+  assert.deepEqual(r.hits.map(h => [h.kind, h.points, !!h.brokeGuard]), [['hit', 3, true]]);
+  assert.equal(g.players.get('p0').score, 3);
+});
+
+// レビューの指摘：わられた まもるが、同じ ターンの ほかの 弾を ふせいでいた（ラストスパートは たま+1 まで もらえた）
+test('a guard broken by つらぬく stops nothing else that turn (no たま for it in the last spurt)', () => {
+  const g = makeGame([{ pos: { x: 3, y: 3 }, ammo: 1 }, { pos: { x: 2, y: 3 }, ammo: 2 }, { pos: { x: 5, y: 3 }, ammo: 1 }]);
+  g.maxTurns = 8; g.currentTurn = 6;
+  const r = g.resolveTurn(act({ p0: { type: 'guard' }, p1: { type: 'pierce', direction: 'right' }, p2: { type: 'shoot', direction: 'left' } }));
+  assert.deepEqual(r.hits.map(h => [h.kind, h.shooterId, h.step, !!h.brokeGuard]), [['hit', 'p1', 1, true], ['hit', 'p2', 2, false]]);
+  assert.deepEqual([g.players.get('p0').ammo, g.players.get('p0').blockCount, g.players.get('p0').hitCount], [1, 0, 2]);
+  assert.equal(g.players.get('p2').score, 3);
+});
+
+test('つらぬく and a normal shot reaching a guard on the same step: the guard breaks and both hit', () => {
+  // うつ（p1）は 席が 先でも、同じ ステップの つらぬく（p2）で わられた まもるには ふせがれない
+  const g = makeGame([{ pos: { x: 3, y: 3 }, ammo: 1 }, { pos: { x: 1, y: 3 }, ammo: 1 }, { pos: { x: 5, y: 3 }, ammo: 2 }]);
+  const r = g.resolveTurn(act({ p0: { type: 'guard' }, p1: { type: 'shoot', direction: 'right' }, p2: { type: 'pierce', direction: 'left' } }));
+  assert.deepEqual(r.hits.map(h => [h.kind, h.shooterId, h.step, !!h.brokeGuard]), [['hit', 'p2', 2, true], ['hit', 'p1', 2, false]]);
+  assert.deepEqual([g.players.get('p0').blockCount, g.players.get('p1').score, g.players.get('p2').score], [0, 1, 1]);
+});
+
 test('a bullet with no target ends at the last cell on the board', () => {
   const g = makeGame([{ pos: { x: 1, y: 3 } }, { pos: { x: 5, y: 5 } }]);
   const r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'left' } }));
@@ -172,9 +244,117 @@ test('needsChoice: aligned and something other than charge is usable', () => {
   }
 });
 
-test('CPU charges when no one is aligned', () => {
+// ==================== のんびりターンの ⭐（2026-12-23 盤の ⭐ の かわり） ====================
+// ユーザーの指摘「ステージ上に落ちている星だと どうにもならない運要素が出てしまう」。
+// だれとも ならんでいない ターンは、ためる（たま +1）か、たま 1こを ⭐ 1こに かえるかを 自分で えらぶ
+// （たまが いっぱいなら かえる、0こなら ためる）。ただで ⭐ がもらえると、いつも ⭐ を とるのが いちばん強かった
+test('a player lined up with no one may turn 1 たま into ⭐', () => {
   const g = aligned4();
-  for (let s = 0; s < 100; s++) assert.equal(g.getCPUAction('p4', new SeededRandom('c' + s)).type, 'charge');
+  assert.deepEqual(g.canUse('p4', 'star'), { ok: true, reason: null });
+  assert.deepEqual(g.canUse('p0', 'star'), { ok: false, reason: 'aligned' });
+  assert.deepEqual(g.normalizeAction('p0', { type: 'star' }), { type: 'charge' });
+  const r = g.resolveTurn(act({ p4: { type: 'star' } }));
+  assert.deepEqual(r.stars, [{ id: 'p4', points: 1 }]);
+  assert.deepEqual([g.players.get('p4').score, g.players.get('p4').ammo, g.players.get('p4').gatherCount], [1, 0, 1]);
+  assert.ok(!r.charges.includes('p4'));
+  assert.equal(r.ammoChanges.get('p4'), -1);
+  // たまが 0こなら かえられない（ためるになる）
+  assert.deepEqual(g.canUse('p4', 'star'), { ok: false, reason: 'ammo' });
+  assert.deepEqual(g.normalizeAction('p4', { type: 'star' }), { type: 'charge' });
+});
+
+test('needsCalmChoice: lined up with no one, with 1 or 2 たま', () => {
+  const g = aligned4();
+  assert.equal(g.needsCalmChoice('p4'), true);
+  assert.equal(g.needsCalmChoice('p0'), false);
+  g.players.get('p4').ammo = 2;
+  assert.equal(g.needsCalmChoice('p4'), true);
+  g.players.get('p4').ammo = 3;
+  assert.equal(g.needsCalmChoice('p4'), false);
+  g.players.get('p4').ammo = 0;
+  assert.equal(g.needsCalmChoice('p4'), false);
+});
+
+test('a player lined up with no one and full of たま gets ⭐ on their own', () => {
+  const g = aligned4();
+  g.players.get('p4').ammo = 3;
+  g.players.get('p0').ammo = 3;
+  assert.deepEqual(g.normalizeAction('p4', undefined), { type: 'star' });
+  assert.deepEqual(g.normalizeAction('p4', { type: 'charge' }), { type: 'star' });
+  // ならんでいる人は たまが いっぱいでも ためる（⭐ には ならない）
+  assert.deepEqual(g.normalizeAction('p0', { type: 'charge' }), { type: 'charge' });
+  const r = g.resolveTurn(act({}));
+  assert.deepEqual(r.stars, [{ id: 'p4', points: 1 }]);
+  assert.deepEqual([g.players.get('p4').score, g.players.get('p4').ammo], [1, 2]);
+});
+
+test('setupGame puts no stars on the board', () => {
+  const g = new GameManager();
+  g.setupGame([0, 1, 2, 3].map(i => ({ name: `P${i}` })), 6, { seed: 'nostars', gimmicks: { bigStar: true, ammoBox: true, happening: true } });
+  assert.ok(!('stars' in g));
+  assert.equal(typeof g.collectStars, 'undefined');
+});
+
+test('CPU on a calm turn takes たま when empty and ⭐ when it has plenty', () => {
+  for (const diff of ['easy', 'normal', 'hard']) {
+    const g = aligned4(); g.cpuDifficulty = diff;
+    const pick = (ammo, s) => { g.players.get('p4').ammo = ammo; return g.getCPUAction('p4', new SeededRandom(`calm${diff}${ammo}${s}`)).type; };
+    for (let s = 0; s < 100; s++) {
+      assert.equal(pick(0, s), 'charge', diff);
+      assert.equal(pick(3, s), 'star', diff);
+      assert.ok(['charge', 'star'].includes(pick(1, s)), diff);
+      assert.ok(['charge', 'star'].includes(pick(2, s)), diff);
+    }
+  }
+});
+
+// ==================== 1いに あてると ⭐+1（2026-12-23 ゲームバランス） ====================
+// ターンの はじめに 1い（全員 同点の ときは なし）だった人に、1いでない人が 当てると ⭐ +BOUNTY_POINTS
+test('hitting the leader earns 1 more star', () => {
+  const g = makeGame([{ pos: { x: 0, y: 3 } }, { pos: { x: 3, y: 3 } }, { pos: { x: 6, y: 0 } }]);
+  g.players.get('p1').score = 2;
+  const r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' } }));
+  assert.deepEqual(r.hits.map(h => [h.kind, h.shooterId, h.targetId, h.points, h.bounty]), [['hit', 'p0', 'p1', 2, 1]]);
+  assert.equal(g.players.get('p0').score, 2);
+  assert.deepEqual(r.leaders, ['p1']);
+});
+
+test('no extra star for hitting someone who is not the leader, or when everyone is tied', () => {
+  let g = makeGame([{ pos: { x: 0, y: 3 }, ammo: 1 }, { pos: { x: 3, y: 3 } }]);
+  g.players.get('p0').score = 2;
+  let r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' } }));
+  assert.deepEqual(r.hits.map(h => [h.points, h.bounty]), [[1, 0]]);
+  g = makeGame([{ pos: { x: 0, y: 3 } }, { pos: { x: 3, y: 3 } }]);
+  r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' } }));
+  assert.deepEqual(r.hits.map(h => [h.points, h.bounty]), [[1, 0]]);
+  assert.deepEqual(r.leaders, []);
+  // 1いどうし（同点の 1い）は なし
+  g = makeGame([{ pos: { x: 0, y: 3 } }, { pos: { x: 3, y: 3 } }, { pos: { x: 6, y: 0 } }]);
+  g.players.get('p0').score = 2; g.players.get('p1').score = 2;
+  r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' } }));
+  assert.deepEqual(r.hits.map(h => [h.points, h.bounty]), [[1, 0]]);
+  assert.deepEqual(r.leaders, ['p0', 'p1']);
+});
+
+test('the leader bonus counts for はねかえす and つらぬく, adds to the spurt 3, and doubles with ほし 2ばい', () => {
+  // 1いが うった弾を はねかえして 当てた
+  let g = makeGame([{ pos: { x: 0, y: 3 } }, { pos: { x: 3, y: 3 }, ammo: 2 }]);
+  g.players.get('p0').score = 1;
+  let r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' }, p1: { type: 'reflect' } }));
+  assert.deepEqual(r.hits.filter(h => h.kind === 'hit').map(h => [h.shooterId, h.points, h.bounty]), [['p1', 2, 1]]);
+  // ラストスパートで 1いの まもるを つらぬく：3+1
+  g = makeGame([{ pos: { x: 0, y: 3 }, ammo: 2 }, { pos: { x: 3, y: 3 } }]);
+  g.maxTurns = 8; g.currentTurn = 7;
+  g.players.get('p1').score = 5;
+  r = g.resolveTurn(act({ p0: { type: 'pierce', direction: 'right' }, p1: { type: 'guard' } }));
+  assert.deepEqual(r.hits.map(h => [h.points, h.bounty, !!h.brokeGuard]), [[4, 1, true]]);
+  // ほし 2ばい：(1+1)×2
+  g = makeGame([{ pos: { x: 0, y: 3 } }, { pos: { x: 3, y: 3 } }]);
+  g.maxTurns = 8; g.currentTurn = 2;
+  g.players.get('p1').score = 1;
+  g.applyHappening('double');
+  r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' } }));
+  assert.deepEqual(r.hits.map(h => [h.points, h.bounty]), [[4, 2]]);
 });
 
 test('CPU only shoots toward an aligned opponent and never picks an action it cannot use', () => {
@@ -184,7 +364,7 @@ test('CPU only shoots toward an aligned opponent and never picks an action it ca
       for (const ammo of [0, 1, 2, 3]) for (const guardStreak of [0, 1, 2]) {
         Object.assign(g.players.get('p0'), { ammo, guardStreak });
         const a = g.getCPUAction('p0', new SeededRandom(`${diff}${s}${ammo}${guardStreak}`));
-        if (a.type === 'shoot') assert.ok(['up', 'right'].includes(a.direction));
+        if (a.type === 'shoot' || a.type === 'pierce') assert.ok(['up', 'right'].includes(a.direction));
         assert.ok(g.canUse('p0', a.type).ok, `${diff} ammo ${ammo} guardStreak ${guardStreak}: ${a.type}`);
         assert.equal(g.normalizeAction('p0', a).type, a.type);
       }
@@ -214,7 +394,8 @@ test('getRankings gives equal ranks to equal scores', () => {
 
 // ==================== パーティ版のルール ====================
 test('charge adds one たま up to 3', () => {
-  const g = makeGame([{ pos: { x: 0, y: 0 }, ammo: 3 }, { pos: { x: 6, y: 6 }, ammo: 1 }]);
+  // ならんでいる（だれとも ならんでいないと、たまが いっぱいの ためるは ⭐ に かわる）
+  const g = makeGame([{ pos: { x: 0, y: 0 }, ammo: 3 }, { pos: { x: 6, y: 0 }, ammo: 1 }]);
   const r = g.resolveTurn(new Map());
   assert.deepEqual([g.players.get('p0').ammo, g.players.get('p1').ammo], [3, 2]);
   assert.deepEqual([r.ammoChanges.get('p0') || 0, r.ammoChanges.get('p1')], [0, 1]);
@@ -245,15 +426,16 @@ test('canUse says why an action cannot be used', () => {
   assert.deepEqual(g.canUse('p0', 'guard'), { ok: false, reason: 'tired' });
 });
 
-test('the last two turns double the stars and power up the shot: a hit is worth 3', () => {
+// 2026-12-23 盤の ⭐ を なくしたので、ラストスパートの「⭐2ばい」は なくなり、当てたときの ⭐3 だけが のこる
+test('the last two turns power up the shot: a hit is worth 3, and nothing else is doubled', () => {
   const g = makeGame([{ pos: { x: 0, y: 3 } }, { pos: { x: 3, y: 3 } }]);
   g.maxTurns = 8;
   g.currentTurn = 5;
   assert.deepEqual([g.pointMultiplier(), g.isLastSpurt()], [1, false]);
   g.currentTurn = 6;
-  assert.deepEqual([g.pointMultiplier(), g.isLastSpurt()], [2, true]);
+  assert.deepEqual([g.pointMultiplier(), g.isLastSpurt()], [1, true]);
   const r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' } }));
-  assert.equal(r.multiplier, 2);
+  assert.equal(r.multiplier, 1);
   assert.equal(r.spurt, true);
   assert.equal(r.hits[0].points, 3);
   assert.equal(g.players.get('p0').score, 3);
@@ -263,7 +445,7 @@ test('the last two turns double the stars and power up the shot: a hit is worth 
 const spurtGame = (specs) => { const g = makeGame(specs); g.maxTurns = 8; g.currentTurn = 6; return g; };
 
 test('SPURT_BONUS lists the power-ups', () => {
-  assert.deepEqual(E.SPURT_BONUS, { chargeGain: 2, hitPoints: 3, guardPoints: 1, reflectCost: 1 });
+  assert.deepEqual(E.SPURT_BONUS, { chargeGain: 2, hitPoints: 3, guardAmmo: 1 });
 });
 
 test('last spurt: charging gives 2 ammo, up to the maximum', () => {
@@ -282,29 +464,33 @@ test('last spurt: a reflected hit is worth 3 as well', () => {
   assert.equal(g.players.get('p1').score, 3);
 });
 
-test('last spurt: blocking a bullet with まもる earns 1 star; outside the spurt it earns none', () => {
-  const g = spurtGame([{ pos: { x: 0, y: 3 } }, { pos: { x: 3, y: 3 } }]);
+// 2026-12-23 ユーザーの指摘「ラストスパートで 1位は ガードすれば 勝ててしまう」。ふせいだ ⭐ は やめて、たま +1 に
+test('last spurt: blocking a bullet with まもる gives 1 たま and no star; outside the spurt it gives nothing', () => {
+  const g = spurtGame([{ pos: { x: 0, y: 3 } }, { pos: { x: 3, y: 3 }, ammo: 1 }]);
   const r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' }, p1: { type: 'guard' } }));
   const block = r.hits.find(h => h.kind === 'blocked');
-  assert.equal(block.points, 1);
-  assert.equal(g.players.get('p1').score, 1);
-  const calm = makeGame([{ pos: { x: 0, y: 3 } }, { pos: { x: 3, y: 3 } }]);
+  assert.deepEqual([block.points, block.gain], [0, 1]);
+  assert.deepEqual([g.players.get('p1').score, g.players.get('p1').ammo], [0, 2]);
+  assert.equal(r.ammoChanges.get('p1'), 1);
+  // たまが いっぱいなら ふえない
+  const full = spurtGame([{ pos: { x: 0, y: 3 } }, { pos: { x: 3, y: 3 }, ammo: 3 }]);
+  const rf = full.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' }, p1: { type: 'guard' } }));
+  assert.deepEqual([rf.hits.find(h => h.kind === 'blocked').gain, full.players.get('p1').ammo], [0, 3]);
+  const calm = makeGame([{ pos: { x: 0, y: 3 } }, { pos: { x: 3, y: 3 }, ammo: 1 }]);
   const r2 = calm.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' }, p1: { type: 'guard' } }));
-  assert.equal(r2.hits.find(h => h.kind === 'blocked').points, 0);
-  assert.equal(calm.players.get('p1').score, 0);
+  assert.deepEqual([r2.hits.find(h => h.kind === 'blocked').points, r2.hits.find(h => h.kind === 'blocked').gain], [0, 0]);
+  assert.deepEqual([calm.players.get('p1').score, calm.players.get('p1').ammo], [0, 1]);
   assert.equal(r2.spurt, false);
 });
 
-test('last spurt: はねかえす costs only 1 ammo', () => {
+// 1こ だと たま2こで 2ターンとも はねかえせて、1位が かならず にげきれた
+test('はねかえす costs 2 たま in the last spurt too', () => {
   const g = spurtGame([{ pos: { x: 0, y: 3 } }, { pos: { x: 3, y: 3 }, ammo: 1 }]);
-  assert.equal(g.costOf('reflect'), 1);
-  assert.deepEqual(g.canUse('p1', 'reflect'), { ok: true, reason: null });
-  const r = g.resolveTurn(act({ p1: { type: 'reflect' } }));
-  assert.equal(r.actions.get('p1').type, 'reflect');
-  assert.equal(g.players.get('p1').ammo, 0);
-  const calm = makeGame([{ pos: { x: 0, y: 3 } }, { pos: { x: 3, y: 3 }, ammo: 1 }]);
-  assert.equal(calm.costOf('reflect'), 2);
-  assert.deepEqual(calm.canUse('p1', 'reflect'), { ok: false, reason: 'ammo' });
+  assert.equal(g.costOf('reflect'), 2);
+  assert.deepEqual(g.canUse('p1', 'reflect'), { ok: false, reason: 'ammo' });
+  g.players.get('p1').ammo = 3;
+  g.resolveTurn(act({ p1: { type: 'reflect' } }));
+  assert.equal(g.players.get('p1').ammo, 1);
 });
 
 test('mapSizeFor picks the board size from the number of players', () => {
@@ -331,7 +517,7 @@ const playGames = (games, n = 2, size = 5) => {
       turns++;
       const inLine = anyoneInLine(g);
       if (inLine) showdown++;
-      if (t === 7) { if (inLine) finals++; } else if (inLine) longest = Math.max(longest, ++run); else run = 0;
+      if (t >= 6) { if (t === 7 && inLine) finals++; } else if (inLine) longest = Math.max(longest, ++run); else run = 0;
       g.currentTurn++;
     }
   }
@@ -446,7 +632,7 @@ test('applyMoves keeps each player\'s own showdown streak and counts the pairs t
   assert.deepEqual([g.pairCount('p0', 'p1'), g.pairCount('p1', 'p2'), g.pairCount('p2', 'p1'), g.pairCount('p0', 'p2')], [2, 1, 1, 0]);
 });
 
-test('two-player games: never 5 showdown turns in a row before the final turn, which always is one', () => {
+test('two-player games: never 5 showdown turns in a row before the last spurt, and the final turn always is one', () => {
   const { turns, showdown, longest, finals } = playGames(200);
   const rate = showdown / turns;
   assert.ok(longest <= 4, `longest run ${longest}`);
@@ -508,16 +694,21 @@ test('the final turn faces off even from opposite corners of a 9x9 board, the sa
 // さいごのターンは、CPU もふくめて全員が誰かと一直線に並ぶ（2026-12-20 ユーザーの希望「最後に対戦していないプレイヤーがいる」）
 const everyoneInLine = (g) => [...g.players.keys()].every(id => g.getAlignedOpponents(id).length > 0);
 
-test('the final turn lines up every player with someone, CPUs too', () => {
+// 2026-12-23 ラストスパートは 2ターンとも 全員が並ぶ（1ターン目に だれとも並ばずに たまを ためた 1位が、
+// さいごに はねかえすだけで 逃げきれないように）
+test('both last-spurt turns line up every player with someone, CPUs too', () => {
   for (const n of [2, 3, 4, 5, 6]) for (const size of [5, 6, 7, 9]) for (let s = 0; s < 40; s++) {
     const defs = Array.from({ length: n }, (_, i) => ({ name: `P${i}`, isCPU: i % 2 === 1 }));
     const g = new GameManager();
     g.setupGame(defs, size, { seed: `all${n}_${size}_${s}`, maxTurns: 8 });
     setStreak(g, 4);
-    g.currentTurn = 7;
-    g.applyMoves(g.computeAutoMoves());
-    assert.ok(everyoneInLine(g), `players ${n}, size ${size}, seed ${s}`);
-    assert.ok(onBoardAndApart(g), `players ${n}, size ${size}, seed ${s}`);
+    for (const turn of [6, 7]) {
+      g.currentTurn = turn;
+      assert.ok([...g.showdownWants().values()].every(Boolean), `turn ${turn}: everyone wants a showdown`);
+      g.applyMoves(g.computeAutoMoves());
+      assert.ok(everyoneInLine(g), `players ${n}, size ${size}, seed ${s}, turn ${turn}`);
+      assert.ok(onBoardAndApart(g), `players ${n}, size ${size}, seed ${s}, turn ${turn}`);
+    }
   }
 });
 
@@ -571,80 +762,6 @@ test('computeAutoMoves is deterministic for a seed', () => {
   assert.deepEqual(run(), run());
 });
 
-test('setupGame places stars on empty, distinct cells', () => {
-  for (let s = 0; s < 30; s++) {
-    const g = new GameManager();
-    g.setupGame(humans(6), 5, { seed: 'st' + s });
-    const occupied = new Set([...g.players.values()].map(p => key(p.pos)));
-    const cells = g.stars.map(key);
-    assert.equal(cells.length, GameManager.starCountFor(5));
-    assert.equal(new Set(cells).size, cells.length);
-    assert.ok(cells.every(c => !occupied.has(c)), `seed st${s}`);
-  }
-});
-
-test('walking over or landing on a star picks it up', () => {
-  const g = makeGame([{ pos: { x: 0, y: 0 } }, { pos: { x: 4, y: 4 } }], 5);
-  g.stars = [{ x: 1, y: 0 }, { x: 4, y: 3 }];
-  const prev = positions(g);
-  g.applyMoves(new Map([['p0', { dir: 'right', dist: 2 }], ['p1', { dir: 'up', dist: 1 }]]));
-  const { pickups } = g.collectStars(prev);
-  assert.deepEqual(pickups.map(k => [k.id, k.pos.x, k.pos.y, k.points]), [['p0', 1, 0, 1], ['p1', 4, 3, 1]]);
-  assert.deepEqual([g.players.get('p0').score, g.players.get('p0').pickupCount], [1, 1]);
-});
-
-test('stars are worth double in the last spurt', () => {
-  const g = makeGame([{ pos: { x: 0, y: 0 } }, { pos: { x: 4, y: 4 } }], 5);
-  g.maxTurns = 8; g.currentTurn = 7;
-  g.stars = [{ x: 0, y: 1 }];
-  const prev = positions(g);
-  g.applyMoves(new Map([['p0', { dir: 'down', dist: 1 }]]));
-  assert.equal(g.collectStars(prev).pickups[0].points, 2);
-  assert.equal(g.players.get('p0').score, 2);
-});
-
-test('two players passing one star: only the first in seat order gets it', () => {
-  const g = makeGame([{ pos: { x: 0, y: 2 } }, { pos: { x: 1, y: 0 } }], 5);
-  g.stars = [{ x: 1, y: 2 }];
-  const prev = positions(g);
-  g.applyMoves(new Map([['p0', { dir: 'right', dist: 2 }], ['p1', { dir: 'down', dist: 2 }]]));
-  assert.deepEqual([g.players.get('p0').pos, g.players.get('p1').pos], [{ x: 2, y: 2 }, { x: 1, y: 2 }]);
-  assert.deepEqual(g.collectStars(prev).pickups.map(k => k.id), ['p0']);
-  assert.equal(g.players.get('p1').score, 0);
-});
-
-test('stars refill and never sit on a player or another star', () => {
-  for (let s = 0; s < 50; s++) {
-    const g = new GameManager();
-    g.setupGame(humans(6), 5, { seed: 'rf' + s });
-    for (let t = 0; t < 20; t++) {
-      const prev = positions(g);
-      g.applyMoves(g.computeAutoMoves());
-      const { spawned } = g.collectStars(prev);
-      const occupied = new Set([...g.players.values()].map(p => key(p.pos)));
-      const cells = g.stars.map(key);
-      assert.equal(cells.length, GameManager.starCountFor(5));
-      assert.equal(new Set(cells).size, cells.length);
-      assert.ok(cells.every(c => !occupied.has(c)), `seed rf${s} turn ${t}`);
-      assert.ok(spawned.every(c => cells.includes(key(c))));
-      g.currentTurn++;
-    }
-  }
-});
-
-test('a new star never appears where one was just picked up', () => {
-  for (let s = 0; s < 100; s++) {
-    const g = makeGame([{ pos: { x: 0, y: 0 } }, { pos: { x: 4, y: 4 } }], 5);
-    g.seed = 'again' + s;
-    g.stars = [{ x: 1, y: 0 }, { x: 0, y: 4 }, { x: 4, y: 0 }, { x: 2, y: 2 }, { x: 3, y: 3 }];
-    const prev = positions(g);
-    g.applyMoves(new Map([['p0', { dir: 'right', dist: 2 }]]));
-    const { pickups, spawned } = g.collectStars(prev);
-    assert.equal(pickups.length, 1);
-    assert.ok(!spawned.some(c => c.x === 1 && c.y === 0), `seed again${s}: refilled on the cell just picked up`);
-  }
-});
-
 test('bonus awards go to the most, share ties and skip zeros', () => {
   const g = makeGame([0, 1, 2].map(x => ({ pos: { x, y: 0 } })));
   const set = (id, o) => Object.assign(g.players.get(id), o);
@@ -652,29 +769,10 @@ test('bonus awards go to the most, share ties and skip zeros', () => {
   set('p1', { shotCount: 3, blockCount: 0, hitCount: 2, score: 1 });
   set('p2', { shotCount: 1, blockCount: 0, hitCount: 0, score: 0 });
   const awards = g.getBonusAwards();
-  assert.deepEqual(awards.map(a => [a.key, a.winners, a.value]), [['shots', ['p0', 'p1'], 3], ['hits', ['p1'], 2]]);
+  assert.deepEqual(awards.map(a => [a.key, a.winners, a.value, a.points]), [['shots', ['p0', 'p1'], 3, 1], ['hits', ['p1'], 2, 1]]);
   assert.ok(awards.every(a => a.emoji && a.title && a.desc));
   g.applyBonusAwards();
   assert.deepEqual(['p0', 'p1', 'p2'].map(id => g.players.get(id).score), [6, 3, 0]);
-});
-
-test('party balance: stars get picked up now and then', () => {
-  for (let n = 2; n <= 6; n++) {
-    let turns = 0, picks = 0;
-    for (let s = 0; s < 100; s++) {
-      const g = new GameManager();
-      g.setupGame(humans(n), GameManager.mapSizeFor(n), { seed: `b${n}_${s}`, maxTurns: 8 });
-      for (let t = 0; t < 8; t++) {
-        const prev = positions(g);
-        g.applyMoves(g.computeAutoMoves());
-        picks += g.collectStars(prev).pickups.length;
-        turns++;
-        g.currentTurn++;
-      }
-    }
-    const rate = picks / turns;
-    assert.ok(rate >= 0.2 && rate <= 0.8, `${n} players: ${rate.toFixed(2)} pickups per turn`);
-  }
 });
 
 // ==================== 最終レビューの修正 ====================
@@ -712,13 +810,13 @@ const playStats = (n, size, humanCount, games, seedTag) => {
       for (const [a, b] of g.getShowdownPairs()) { opp.get(a).add(b); opp.get(b).add(a); }
       for (const id of g.players.keys()) {
         const inLine = g.getAlignedOpponents(id).length > 0;
-        if (t < 7) {
+        if (t < 6) {
           const k = Math.min(streak.get(id), 4);
           tries[k]++; if (inLine) hits[k]++;
           slots++;
         }
         streak.set(id, inLine ? streak.get(id) + 1 : 0);
-        if (t < 7 && streak.get(id) > 4) over4++;
+        if (t < 6 && streak.get(id) > 4) over4++;
       }
       g.currentTurn++;
     }
@@ -786,14 +884,101 @@ test('CPU never guards or reflects when no aligned opponent can shoot, at every 
   }
 });
 
-test('CPU with no たま guards against an armed opponent more often than it charges', () => {
+// 2026-12-23 CPU は むきあった相手との 1ターンの 読みあいを 解いて、まぜかたを きめる（よまれにくい）。
+// 2人で むきあった ばめんで たしかめる（turn: 8ターンの 何ターン目か。6・7 は ラストスパート、7 は さいご）
+const duel = (me, foe, turn = 2, diff = 'hard') => {
+  const g = makeGame([{ pos: { x: 0, y: 3 }, isCPU: true, ...me }, { pos: { x: 3, y: 3 }, ...foe }]);
+  g.cpuDifficulty = diff; g.maxTurns = 8; g.currentTurn = turn;
+  return g;
+};
+const rate = (g, types, n = 400, tag = 'r') => {
+  let k = 0;
+  for (let s = 0; s < n; s++) if (types.includes(g.getCPUAction('p0', new SeededRandom(tag + s)).type)) k++;
+  return k / n;
+};
+
+test('CPU with no たま mixes ためる and まもる against an armed opponent', () => {
   for (const diff of ['normal', 'hard']) {
-    const g = aligned4(); g.cpuDifficulty = diff;
-    g.players.get('p0').ammo = 0; g.players.get('p2').ammo = 2;
-    let guard = 0;
-    for (let s = 0; s < 400; s++) if (g.getCPUAction('p0', new SeededRandom(diff + 'z' + s)).type === 'guard') guard++;
-    assert.ok(guard > 200, `${diff}: guarded ${guard}/400`);
+    const guard = rate(duel({ ammo: 0 }, { ammo: 2 }, 2, diff), ['guard'], 400, diff + 'z');
+    assert.ok(guard > 0.15 && guard < 0.85, `${diff}: guarded ${guard}`);
   }
+});
+
+// ユーザーの 場面：さいごの ターンに まもるしか できない 1いには、つらぬくで ガードを わりに いく
+test('on the final turn the CPU breaks a leader who can only guard with つらぬく', () => {
+  for (const [diff, min] of [['hard', 0.9], ['normal', 0.7]]) {
+    const r = rate(duel({ ammo: 2 }, { ammo: 0, score: 3 }, 7, diff), ['pierce'], 400, diff + 'fin');
+    assert.ok(r >= min, `${diff}: pierce rate ${r}`);
+  }
+});
+
+test('in the last spurt the CPU uses つらぬく against someone who can guard, and うつ against someone who cannot', () => {
+  const canGuard = rate(duel({ ammo: 2 }, { ammo: 1 }, 6), ['pierce'], 400, 'pg');
+  const tired = rate(duel({ ammo: 2 }, { ammo: 1, guardStreak: 2 }, 6), ['pierce'], 400, 'pt');
+  assert.ok(canGuard > 0.3, `pierce rate ${canGuard}`);
+  assert.ok(tired < canGuard / 2, `pierce rate against a tired guard ${tired} vs ${canGuard}`);
+});
+
+test('CPU shoots less into someone who has 2 たま and could はねかえす', () => {
+  const armed = rate(duel({ ammo: 2 }, { ammo: 2 }), ['shoot', 'pierce'], 400, 'sa');
+  const light = rate(duel({ ammo: 2 }, { ammo: 1 }), ['shoot', 'pierce'], 400, 'sl');
+  assert.ok(armed < light - 0.1, `attack rate ${armed} (foe can reflect) vs ${light}`);
+});
+
+// いつも おなじ くせの 人（まもってばかり・はねかえしてばかり・うってばかり・相手の たまを 見るだけの よみ …）と
+// 2人で 8ターンの 試合をしても、つよい CPU に 半分も 勝てない
+// （以前の CPU には よみ 68%・まもり（はねかえし→まもる）76%・はねかえし 64% で 勝てた）
+const habitPlayer = {
+  guard: (g, id) => (g.canUse(id, 'guard').ok ? { type: 'guard' } : { type: 'charge' }),
+  turtle: (g, id) => (g.canUse(id, 'reflect').ok ? { type: 'reflect' } : g.canUse(id, 'guard').ok ? { type: 'guard' } : { type: 'charge' }),
+  shoot: (g, id, o) => (g.canUse(id, 'shoot').ok ? { type: 'shoot', direction: o.dir } : { type: 'charge' }),
+  pierce: (g, id, o) => (g.canUse(id, 'pierce').ok ? { type: 'pierce', direction: o.dir } : g.canUse(id, 'shoot').ok ? { type: 'shoot', direction: o.dir } : { type: 'charge' }),
+  read: (g, id, o) => {
+    const f = g.players.get(o.id), me = g.players.get(id);
+    if (f.ammo >= 2 && me.ammo >= 2) return { type: 'reflect' };
+    if (f.ammo === 0 && me.ammo >= 2) return { type: 'pierce', direction: o.dir };
+    if (f.ammo === 0 && me.ammo >= 1) return { type: 'shoot', direction: o.dir };
+    if (f.ammo >= 1 && g.canUse(id, 'guard').ok) return { type: 'guard' };
+    return { type: 'charge' };
+  },
+};
+test('in 2-player games a player with one fixed habit wins less than half against the hard CPU', () => {
+  for (const [name, habit] of Object.entries(habitPlayer)) {
+    let win = 0;
+    const games = 60;
+    for (let s = 0; s < games; s++) {
+      const g = new GameManager();
+      const seat = s % 2; // くせの 人の 席
+      g.setupGame([0, 1].map(i => ({ name: `P${i}`, isCPU: i !== seat })), 5, { seed: `habit_${name}_${s}`, maxTurns: 8, difficulty: 'hard' });
+      const me = `p${seat}`;
+      for (let t = 0; t < 8; t++) {
+        g.applyMoves(g.computeAutoMoves());
+        const actions = g.decideCPUActions();
+        const o = g.getAlignedOpponents(me)[0];
+        const p = g.players.get(me);
+        actions.set(me, o ? habit(g, me, o) : { type: p.ammo >= 2 ? 'star' : 'charge' });
+        g.resolveTurn(actions);
+      }
+      g.applyBonusAwards();
+      const top = Math.max(...[...g.players.values()].map(p => p.score));
+      const winners = [...g.players.values()].filter(p => p.score === top);
+      if (winners.some(p => p.id === me)) win += 1 / winners.length;
+    }
+    assert.ok(win / games < 0.5, `${name}: won ${(win / games * 100).toFixed(0)}%`);
+  }
+});
+
+test('CPU aims at the leader more often, since hitting the leader is worth 1 more', () => {
+  const g = aligned4(); g.cpuDifficulty = 'hard';
+  g.players.get('p0').ammo = 3;
+  g.players.get('p3').score = 3; // 右の相手が 1い
+  let shots = 0, right = 0;
+  for (let s = 0; s < 400; s++) {
+    const a = g.getCPUAction('p0', new SeededRandom('lead' + s));
+    if (a.type !== 'shoot' && a.type !== 'pierce') continue;
+    shots++; if (a.direction === 'right') right++;
+  }
+  assert.ok(shots > 50 && right / shots >= 0.8, `${right}/${shots} shots at the leader`);
 });
 
 test('CPU aims at an opponent who cannot guard any more', () => {
@@ -811,19 +996,9 @@ test('CPU aims at an opponent who cannot guard any more', () => {
   }
 });
 
-test('in the last spurt CPUs shoot more, since a hit is worth 3', () => {
-  const g = aligned4(); g.cpuDifficulty = 'normal';
-  g.maxTurns = 8;
-  const shootRate = (turn) => {
-    g.currentTurn = turn;
-    let n = 0;
-    for (let s = 0; s < 600; s++) {
-      g.players.get('p0').ammo = 2;
-      if (g.getCPUAction('p0', new SeededRandom('sp' + turn + s)).type === 'shoot') n++;
-    }
-    return n / 600;
-  };
-  const calm = shootRate(2), spurt = shootRate(7);
+test('in the last spurt CPUs attack more (うつ or つらぬく), since a hit is worth 3', () => {
+  const calm = rate(duel({ ammo: 2 }, { ammo: 1 }, 2, 'normal'), ['shoot', 'pierce'], 600, 'sp2');
+  const spurt = rate(duel({ ammo: 2 }, { ammo: 1 }, 6, 'normal'), ['shoot', 'pierce'], 600, 'sp6');
   assert.ok(spurt > calm + 0.1, `calm ${calm}, spurt ${spurt}`);
 });
 
@@ -839,36 +1014,89 @@ const occupiedCells = (g) => new Set([...g.players.values()].map(p => key(p.pos)
 test('GIMMICKS lists the optional gimmicks, and every one is off unless turned on', () => {
   assert.deepEqual(E.GIMMICKS.map(x => x.key), ['bigStar', 'ammoBox', 'happening']);
   for (const x of E.GIMMICKS) for (const f of ['emoji', 'name', 'desc']) assert.equal(typeof x[f], 'string', `${x.key}.${f}`);
-  assert.deepEqual(E.HAPPENINGS.map(x => x.key), ['starRain', 'fullAmmo', 'shuffle', 'comeback']);
+  assert.deepEqual(E.HAPPENINGS.map(x => x.key), ['double', 'fullAmmo', 'shuffle', 'comeback']);
   const g = gimmickGame(undefined);
   assert.deepEqual(g.gimmicks, { bigStar: false, ammoBox: false, happening: false });
-  assert.equal(g.stars.filter(st => st.big).length, 0);
+  assert.equal(g.bigStarHolder, null);
   assert.deepEqual(g.boxes, []);
   for (let t = 0; t < 8; t++) { g.currentTurn = t; assert.equal(g.isHappeningTurn(), false); }
 });
 
-test('でか⭐: one star on the board is big, worth 3 (6 in the last spurt), and another appears after it is picked', () => {
-  for (let s = 0; s < 20; s++) assert.equal(gimmickGame({ bigStar: true }, 3, 6, 'bs' + s).stars.filter(st => st.big).length, 1);
-  for (const [turn, points] of [[2, 3], [7, 6]]) {
-    const g = makeGame([{ pos: { x: 0, y: 0 } }, { pos: { x: 4, y: 4 } }], 5);
-    g.gimmicks.bigStar = true; g.maxTurns = 8; g.currentTurn = turn;
-    g.stars = [{ x: 1, y: 0, big: true }, { x: 3, y: 3 }];
-    const prev = positions(g);
-    g.applyMoves(new Map([['p0', { dir: 'right', dist: 2 }]]));
-    const { pickups } = g.collectStars(prev);
-    assert.deepEqual(pickups.map(k => [k.id, k.points, k.big]), [['p0', points, true]]);
-    assert.equal(g.players.get('p0').score, points);
-    assert.equal(g.stars.filter(st => st.big).length, 1, 'a new でか⭐ appears');
-    assert.ok(!g.stars.some(st => st.big && st.x === 1 && st.y === 0));
-  }
+// でか⭐（2026-12-23 盤に おちている でか⭐ を やめて、あてて うばいあう でか⭐ に）。
+// はじめは だれも もっていない。さいしょに あてた人が もらい、もっている人に あてると うばえる。さいごに もっていたら ⭐+3
+const bigStarGame = (specs) => { const g = makeGame(specs); g.gimmicks.bigStar = true; return g; };
+
+test('でか⭐: nobody has it at first, and the first hit of the game takes it', () => {
+  const g = bigStarGame([{ pos: { x: 0, y: 3 }, ammo: 3 }, { pos: { x: 3, y: 3 } }, { pos: { x: 6, y: 0 } }]);
+  assert.equal(g.bigStarHolder, null);
+  let r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' }, p1: { type: 'guard' } }));
+  assert.deepEqual([g.bigStarHolder, r.bigStarMove], [null, null]);
+  r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' }, p1: { type: 'charge' } }));
+  assert.equal(g.bigStarHolder, 'p0');
+  assert.deepEqual(r.bigStarMove, { from: null, to: 'p0' });
+  // もっている人が ほかの人に 当てても そのまま
+  r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' }, p1: { type: 'charge' } }));
+  assert.deepEqual([g.bigStarHolder, r.bigStarMove], ['p0', null]);
+});
+
+test('でか⭐: hitting the holder takes it, a reflected shot keeps it, and つらぬく through a guard takes it', () => {
+  const g = bigStarGame([{ pos: { x: 0, y: 3 }, ammo: 3 }, { pos: { x: 3, y: 3 }, ammo: 3 }]);
+  g.bigStarHolder = 'p1';
+  let r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' }, p1: { type: 'reflect' } }));
+  assert.deepEqual([g.bigStarHolder, r.bigStarMove], ['p1', null]);
+  g.players.get('p0').ammo = 3;
+  r = g.resolveTurn(act({ p0: { type: 'pierce', direction: 'right' }, p1: { type: 'guard' } }));
+  assert.equal(g.bigStarHolder, 'p0');
+  assert.deepEqual(r.bigStarMove, { from: 'p1', to: 'p0' });
+  // うばわれた人が はねかえして 当てたら とりかえす
+  g.players.get('p1').ammo = 2;
+  r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' }, p1: { type: 'reflect' } }));
+  assert.equal(g.bigStarHolder, 'p1');
+  assert.deepEqual(r.bigStarMove, { from: 'p0', to: 'p1' });
+});
+
+test('でか⭐: when two shots hit the holder, the first to land takes it, then seat order', () => {
+  // p1 が もっている。p0 は 3マス、p2 は 2マス はなれて うつ → p2 が先に当たる
+  let g = bigStarGame([{ pos: { x: 0, y: 3 } }, { pos: { x: 3, y: 3 } }, { pos: { x: 3, y: 1 } }]);
+  g.bigStarHolder = 'p1';
+  g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' }, p2: { type: 'shoot', direction: 'down' }, p1: { type: 'charge' } }));
+  assert.equal(g.bigStarHolder, 'p2');
+  // おなじ はやさなら 席順
+  g = bigStarGame([{ pos: { x: 1, y: 3 } }, { pos: { x: 3, y: 3 } }, { pos: { x: 3, y: 1 } }]);
+  g.bigStarHolder = 'p1';
+  g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' }, p2: { type: 'shoot', direction: 'down' }, p1: { type: 'charge' } }));
+  assert.equal(g.bigStarHolder, 'p0');
+  // ターンの はじめに もっていた人への 当たりだけを 見る（同じターンに うばった人が 当てられても つぎへ うつらない）
+  g = bigStarGame([{ pos: { x: 0, y: 3 } }, { pos: { x: 3, y: 3 } }, { pos: { x: 0, y: 0 } }]);
+  g.bigStarHolder = 'p1';
+  g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' }, p2: { type: 'shoot', direction: 'down' }, p1: { type: 'charge' } }));
+  assert.equal(g.bigStarHolder, 'p0');
+});
+
+test('でか⭐: whoever has it at the end gets ⭐+3, shown last among the bonus awards', () => {
+  const g = bigStarGame([0, 1, 2].map(x => ({ pos: { x, y: 0 } })));
+  g.players.get('p0').shotCount = 2;
+  g.bigStarHolder = 'p2';
+  const awards = g.applyBonusAwards();
+  assert.deepEqual(awards.map(a => [a.key, a.winners, a.points]), [['shots', ['p0'], 1], ['bigStar', ['p2'], 3]]);
+  assert.ok(awards.every(a => a.emoji && a.title && a.desc));
+  assert.deepEqual(['p0', 'p1', 'p2'].map(id => g.players.get(id).score), [1, 0, 3]);
+  assert.equal(E.BIG_STAR_POINTS, 3);
+});
+
+test('でか⭐ turned off: hits never hand it out and there is no award', () => {
+  const g = makeGame([{ pos: { x: 0, y: 3 } }, { pos: { x: 3, y: 3 } }]);
+  const r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' } }));
+  assert.deepEqual([g.bigStarHolder, r.bigStarMove], [null, null]);
+  assert.ok(!g.applyBonusAwards().some(a => a.key === 'bigStar'));
 });
 
 // 1こ だと 1試合に 0.4〜0.7回しか ひろわれないので、どの盤も 2こ
-test('たまボックス: two boxes sit on empty cells apart from the stars', () => {
+test('たまボックス: two boxes sit on empty cells', () => {
   for (const [size, count] of [[5, 2], [6, 2], [7, 2], [9, 2]]) for (let s = 0; s < 20; s++) {
     const g = gimmickGame({ ammoBox: true }, 4, size, 'bx' + s);
     assert.equal(g.boxes.length, count);
-    const used = new Set([...occupiedCells(g), ...g.stars.map(key)]);
+    const used = occupiedCells(g);
     assert.ok(g.boxes.every(b => !used.has(key(b))), `size ${size} seed ${s}`);
     assert.equal(new Set(g.boxes.map(key)).size, count);
   }
@@ -881,13 +1109,13 @@ test('たまボックス: walking over a box gives 2 たま (up to 3), and the b
     g.boxes = [{ x: 1, y: 0 }, { x: 4, y: 0 }];
     const prev = positions(g);
     g.applyMoves(new Map([['p0', { dir: 'right', dist: 2 }]]));
-    const { boxPickups, boxSpawned } = g.collectStars(prev);
+    const { boxPickups, boxSpawned } = g.collectBoxes(prev);
     assert.deepEqual(boxPickups.map(k => [k.id, k.pos.x, k.pos.y, k.gain]), [['p0', 1, 0, gain]]);
     assert.equal(g.players.get('p0').ammo, ammo + gain);
     assert.equal(g.boxes.length, 2);
     assert.equal(boxSpawned.length, 1);
     assert.deepEqual(g.boxes[0], { x: 4, y: 0 });
-    const used = new Set([...occupiedCells(g), ...g.stars.map(key), '1,0', '4,0']);
+    const used = new Set([...occupiedCells(g), '1,0', '4,0']);
     assert.ok(!used.has(key(boxSpawned[0])), JSON.stringify(g.boxes));
   }
   // たまが いっぱいの人は ひろわない（ボックスは のこる）
@@ -896,8 +1124,21 @@ test('たまボックス: walking over a box gives 2 たま (up to 3), and the b
   g.boxes = [{ x: 1, y: 0 }, { x: 4, y: 0 }];
   const prev = positions(g);
   g.applyMoves(new Map([['p0', { dir: 'right', dist: 2 }]]));
-  assert.deepEqual(g.collectStars(prev).boxPickups, []);
+  assert.deepEqual(g.collectBoxes(prev).boxPickups, []);
   assert.deepEqual(g.boxes, [{ x: 1, y: 0 }, { x: 4, y: 0 }]);
+});
+
+// レビューで見つかったこと：たまボックスの上に とどまった（または せきがえで 乗った）人は、たまに 空きがあっても ひろえなかった
+test('たまボックス: a piece that stays on a box takes it when it has room for たま', () => {
+  const g = makeGame([{ pos: { x: 1, y: 0 }, ammo: 1 }, { pos: { x: 4, y: 4 } }], 5);
+  g.gimmicks.ammoBox = true;
+  g.boxes = [{ x: 1, y: 0 }, { x: 4, y: 0 }];
+  const prev = positions(g);
+  g.applyMoves(new Map());
+  const { boxPickups } = g.collectBoxes(prev);
+  assert.deepEqual(boxPickups.map(k => [k.id, k.pos.x, k.pos.y, k.gain]), [['p0', 1, 0, 2]]);
+  assert.equal(g.players.get('p0').ammo, 3);
+  assert.ok(!g.boxes.some(b => b.x === 1 && b.y === 0));
 });
 
 test('ハプニング: every third turn except the final one, only when turned on', () => {
@@ -922,20 +1163,28 @@ test('ハプニング: the roulette is fixed by the seed and turn, and skips ぎ
     assert.notEqual(roll('tie' + s, 2), 'comeback');
     seen.add(roll('gap' + s, 5, [3, 1, 0]));
   }
-  assert.deepEqual([...seen].sort(), ['comeback', 'fullAmmo', 'shuffle', 'starRain']);
+  assert.deepEqual([...seen].sort(), ['comeback', 'double', 'fullAmmo', 'shuffle']);
 });
 
 test('ハプニング: what each one does', () => {
-  // ほしの あめ：空いたマスに ⭐ が 3こ ふえる
-  let g = gimmickGame({ happening: true, ammoBox: true }, 4, 6, 'rain');
-  const before = g.stars.length;
-  let d = g.applyHappening('starRain');
-  assert.equal(d.key, 'starRain');
-  assert.equal(d.stars.length, 3);
-  assert.equal(g.stars.length, before + 3);
-  const cells = g.stars.map(key);
-  assert.equal(new Set(cells).size, cells.length);
-  assert.ok(cells.every(c => !occupiedCells(g).has(c) && !g.boxes.some(b => key(b) === c)));
+  // ほし 2ばい：この ターンだけ、あてた ⭐ も のんびりターンの ⭐ も 2ばい（ほしの あめ の かわり）
+  let g = makeGame([{ pos: { x: 0, y: 3 } }, { pos: { x: 3, y: 3 } }, { pos: { x: 6, y: 0 } }]);
+  g.gimmicks.happening = true; g.maxTurns = 8; g.currentTurn = 2;
+  let d = g.applyHappening('double');
+  assert.deepEqual(d, { key: 'double', multiplier: 2 });
+  assert.equal(g.pointMultiplier(), 2);
+  let r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' }, p2: { type: 'star' } }));
+  assert.equal(r.multiplier, 2);
+  assert.equal(r.hits[0].points, 2);
+  assert.deepEqual(r.stars, [{ id: 'p2', points: 2 }]);
+  assert.deepEqual([g.players.get('p0').score, g.players.get('p2').score], [2, 2]);
+  assert.equal(g.pointMultiplier(), 1, 'the next turn is back to normal');
+  // ラストスパートと かさなると 3×2
+  g.currentTurn = 6;
+  g.players.get('p0').ammo = 1;
+  g.applyHappening('double');
+  r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' } }));
+  assert.equal(r.hits[0].points, 6);
   // たま まんたん：みんな 3こに。ふえた数を返す
   g = gimmickGame({ happening: true }, 3, 6, 'full');
   g.players.get('p0').ammo = 0; g.players.get('p1').ammo = 2; g.players.get('p2').ammo = 3;
@@ -962,32 +1211,4 @@ test('ハプニング: what each one does', () => {
   assert.deepEqual(d.winners, ['p1', 'p3']);
   assert.equal(d.points, 2);
   assert.deepEqual([...g.players.values()].map(p => p.score), [5, 3, 3, 3]);
-});
-
-// レビューで見つかったこと：ほしの あめ で ⭐ が多いときに でか⭐ を拾うと、補充が 0こ なので でか⭐ が出なかった
-test('でか⭐ comes back even when ほしの あめ left extra stars on the board', () => {
-  const g = makeGame([{ pos: { x: 0, y: 0 } }, { pos: { x: 4, y: 4 } }], 5);
-  g.gimmicks.bigStar = true;
-  g.seed = 'rainbig';
-  g.stars = [{ x: 1, y: 0, big: true }, { x: 3, y: 0 }, { x: 0, y: 2 }, { x: 2, y: 2 }, { x: 4, y: 2 }, { x: 1, y: 3 }, { x: 3, y: 3 }, { x: 0, y: 4 }];
-  const prev = positions(g);
-  g.applyMoves(new Map([['p0', { dir: 'right', dist: 2 }]]));
-  const { pickups, spawned } = g.collectStars(prev);
-  assert.deepEqual(pickups.map(k => k.big), [true]);
-  assert.equal(g.stars.filter(st => st.big).length, 1);
-  assert.ok(spawned.some(st => st.big), 'the new でか⭐ is reported as spawned');
-  assert.ok(!g.stars.some(st => st.big && st.x === 1 && st.y === 0));
-});
-
-// レビューで見つかったこと：たまボックスの上に とどまった（または せきがえで 乗った）人は、たまに 空きがあっても ひろえなかった
-test('たまボックス: a piece that stays on a box takes it when it has room for たま', () => {
-  const g = makeGame([{ pos: { x: 1, y: 0 }, ammo: 1 }, { pos: { x: 4, y: 4 } }], 5);
-  g.gimmicks.ammoBox = true;
-  g.boxes = [{ x: 1, y: 0 }, { x: 4, y: 0 }];
-  const prev = positions(g);
-  g.applyMoves(new Map());
-  const { boxPickups } = g.collectStars(prev);
-  assert.deepEqual(boxPickups.map(k => [k.id, k.pos.x, k.pos.y, k.gain]), [['p0', 1, 0, 2]]);
-  assert.equal(g.players.get('p0').ammo, 3);
-  assert.ok(!g.boxes.some(b => b.x === 1 && b.y === 0));
 });

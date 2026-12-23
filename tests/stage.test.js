@@ -18,7 +18,9 @@ test('callFor: the first turn of the last spurt is the flame call', () => {
   const c = Stage.callFor(6, 8, 2);
   assert.equal(c.kind, 'spurt');
   assert.ok(c.text.includes('ラストスパート'));
-  assert.ok(c.sub.includes('2ばい'));
+  // 2026-12-23 から ⭐2ばい は なし。のこりの ターンは みんな たいけつ
+  assert.equal(c.sub, 'のこり 2ターン みんな たいけつ！');
+  assert.ok(!c.sub.includes('2ばい'));
 });
 
 test('callFor: the final turn is the final call', () => {
@@ -98,7 +100,7 @@ test('textUnits: never smaller than the minimum', () => {
 });
 
 // ---------- ラストスパートの わざ パワーアップ ----------
-const BONUS = { chargeGain: 2, hitPoints: 3, guardPoints: 1, reflectCost: 1 };
+const BONUS = { chargeGain: 2, hitPoints: 3, guardAmmo: 1 };
 
 test('callFor: the final call says everyone battles', () => {
   assert.equal(Stage.callFor(7, 8, 2).sub, 'さいごは みんな たいけつ！');
@@ -112,18 +114,26 @@ test('callFor: the spurt call carries the power-ups when given the bonus', () =>
   assert.equal(Stage.callFor(2, 8, 2, BONUS).powers, undefined); // ふつうのターンには出さない
 });
 
-test('powerUps: the four boosted actions with short notes, in button order', () => {
+test('powerUps: the five boosted actions with short notes, in button order', () => {
   assert.deepEqual(Stage.powerUps(BONUS).map((p) => [p.type, p.icon, p.name, p.note]), [
     ['charge', '🔋', 'ためる', 'たま +2'],
     ['shoot', '🔫', 'うつ', 'あてたら ⭐3'],
-    ['guard', '🛡️', 'まもる', 'ふせいだら ⭐+1'],
-    ['reflect', '🔁', 'はねかえす', 'たま 1こ'],
+    ['pierce', '⚡', 'つらぬく', 'あてたら ⭐3'],
+    ['guard', '🛡️', 'まもる', 'ふせいだら たま+1'],
+    ['reflect', '🔁', 'はねかえす', 'あてたら ⭐3'],
   ]);
 });
 
 test('powerUps: the notes follow the bonus numbers', () => {
-  const notes = Stage.powerUps({ chargeGain: 3, hitPoints: 4, guardPoints: 2, reflectCost: 0 }).map((p) => p.note);
-  assert.deepEqual(notes, ['たま +3', 'あてたら ⭐4', 'ふせいだら ⭐+2', 'たま 0こ']);
+  const notes = Stage.powerUps({ chargeGain: 3, hitPoints: 4, guardAmmo: 2 }).map((p) => p.note);
+  assert.deepEqual(notes, ['たま +3', 'あてたら ⭐4', 'あてたら ⭐4', 'ふせいだら たま+2', 'あてたら ⭐4']);
+});
+
+test('powerUps: the engine bonus fills every note (no ⭐2ばい, no guard ⭐, no cheap はねかえす)', () => {
+  const { SPURT_BONUS } = require('../js/engine.js');
+  const notes = Stage.powerUps(SPURT_BONUS).map((p) => p.note);
+  assert.ok(notes.every((n) => !/undefined|NaN/.test(n)), notes.join(' / '));
+  assert.ok(!notes.some((n) => n.includes('2ばい') || n.includes('⭐+') || n.includes('たま 1こ')), notes.join(' / '));
 });
 
 // ---------- もり上がり（ラストスパートに向けて あつくなる） ----------
@@ -200,7 +210,7 @@ test('guardNote: a normal turn shows the count as the note', () => {
 });
 
 test('guardNote: the spurt keeps the power-up note and adds the count under it', () => {
-  assert.deepEqual(Stage.guardNote(1, 'ふせいだら ⭐+1'), { text: 'ふせいだら ⭐+1', sub: 'あと 1かい' });
+  assert.deepEqual(Stage.guardNote(1, 'ふせいだら たま+1'), { text: 'ふせいだら たま+1', sub: 'あと 1かい' });
   assert.deepEqual(Stage.guardNote(2, ''), { text: 'あと 2かい', sub: '' }); // パワーアップの書き方がなければ ふつう
 });
 
@@ -283,8 +293,8 @@ test('roulette timing follows the Stage.TIMES pattern, about 2 seconds', () => {
 test('happeningLog: a headline and what happened', () => {
   const name = (id) => ({ p0: 'パパ', p1: 'ママ', p2: 'たろう' })[id];
   const h = (key) => HAPPENINGS.find((x) => x.key === key);
-  assert.deepEqual(Stage.happeningLog(h('starRain'), { key: 'starRain', stars: [{}, {}, {}] }, name),
-    ['🎲 ハプニング！ 🌠 ほしの あめ', '⭐が 3こ ふってきた！']);
+  assert.deepEqual(Stage.happeningLog(h('double'), { key: 'double', multiplier: 2 }, name),
+    ['🎲 ハプニング！ ✨ ほし 2ばい', 'この ターンは ⭐が ぜんぶ 2ばい！']);
   assert.deepEqual(Stage.happeningLog(h('fullAmmo'), { key: 'fullAmmo', gains: new Map() }, name),
     ['🎲 ハプニング！ 🔋 たま まんたん', 'みんなの たまが まんたんに なった！']);
   assert.deepEqual(Stage.happeningLog(h('shuffle'), { key: 'shuffle' }, name),
@@ -293,18 +303,118 @@ test('happeningLog: a headline and what happened', () => {
     ['🎲 ハプニング！ 🙌 ぎゃくてん チャンス', 'ママ・たろう に ⭐+2！']);
 });
 
-test('happeningLog: no stars fell when the board is full', () => {
-  const lines = Stage.happeningLog(HAPPENINGS[0], { key: 'starRain', stars: [] }, () => '');
-  assert.equal(lines[1], '⭐は ふってこなかった…');
+test('happeningLog: the double turn follows the multiplier, and there is no star rain any more', () => {
+  const double = HAPPENINGS.find((x) => x.key === 'double');
+  assert.equal(Stage.happeningLog(double, { key: 'double', multiplier: 3 }, () => '')[1], 'この ターンは ⭐が ぜんぶ 3ばい！');
+  assert.equal(Stage.happeningLog(double, { key: 'double' }, () => '')[1], 'この ターンは ⭐が ぜんぶ 2ばい！');
+  assert.ok(!HAPPENINGS.some((x) => x.key === 'starRain'));
+  // どの ハプニングも なにが おきたかの 行がある（ルーレットの せつめいの くりかえしではない）
+  for (const x of HAPPENINGS) {
+    const [, what] = Stage.happeningLog(x, { key: x.key, multiplier: 2, winners: ['p0'], points: 2 }, () => 'パパ');
+    assert.ok(what && what !== x.desc, `${x.key}: ${what}`);
+  }
 });
 
-// ---------- ひろったもの ----------
-test('pickupLog: a big star says でか⭐, a normal star stays as before', () => {
-  assert.equal(Stage.pickupLog('パパ', { points: 3, big: true }), '🌟 パパ が でか⭐を ひろった！ +3');
-  assert.equal(Stage.pickupLog('ママ', { points: 2, big: false }), '⭐ ママ が ほしを ひろった！ +2');
+// ---------- ひろったもの（盤の ⭐ は 2026-12-23 で なくなった。たまボックスだけ） ----------
+test('pickupLog is gone with the board stars', () => {
+  assert.equal(Stage.pickupLog, undefined);
 });
 
 test('boxLog: the ammo box line with the ammo gained', () => {
   assert.equal(Stage.boxLog('たろう', { gain: 2 }), '📦 たろう が たまボックスを ひろった！ たま +2');
   assert.equal(Stage.boxLog('たろう', { gain: 1 }), '📦 たろう が たまボックスを ひろった！ たま +1');
+});
+
+// ---------- けっかの ログ（2026-12-23: つらぬく・まもりを わる・1いボーナス・ほしあつめ・でか⭐） ----------
+const nameOf = (id) => ({ p0: 'パパ', p1: 'ママ', p2: 'たろう' })[id];
+
+test('hitLogs: a plain hit, a blocked shot and a reflect (as before)', () => {
+  assert.deepEqual(Stage.hitLogs({ kind: 'hit', shooterId: 'p0', targetId: 'p1', byReflection: false, points: 1, bounty: 0 }, nameOf),
+    [{ type: 'hit', text: '💥 パパ の たまが ママ に あたった！ ⭐+1' }]);
+  assert.deepEqual(Stage.hitLogs({ kind: 'blocked', shooterId: 'p0', targetId: 'p1', points: 0, gain: 0 }, nameOf),
+    [{ type: 'block', text: '🛡️ ママ が パパ の たまを ふせいだ！' }]);
+  assert.deepEqual(Stage.hitLogs({ kind: 'reflect', shooterId: 'p0', targetId: 'p1' }, nameOf),
+    [{ type: 'reflect', text: '🔁 ママ が パパ の たまを はねかえした！' }]);
+  assert.deepEqual(Stage.hitLogs({ kind: 'hit', shooterId: 'p1', targetId: 'p0', byReflection: true, points: 3, bounty: 0 }, nameOf),
+    [{ type: 'hit', text: '💥 ママ が はねかえした たまが パパ に あたった！ ⭐+3' }]);
+});
+
+test('hitLogs: つらぬく says so, breaking a guard says the guard was pierced', () => {
+  assert.deepEqual(Stage.hitLogs({ kind: 'hit', shooterId: 'p0', targetId: 'p2', byReflection: false, pierce: true, points: 1, bounty: 0 }, nameOf),
+    [{ type: 'hit', text: '⚡ パパ の つらぬく たまが たろう に あたった！ ⭐+1' }]);
+  assert.deepEqual(Stage.hitLogs({ kind: 'hit', shooterId: 'p0', targetId: 'p2', byReflection: false, pierce: true, brokeGuard: true, points: 3, bounty: 0 }, nameOf),
+    [{ type: 'hit', text: '💥 パパ が たろう の まもりを つらぬいた！ ⭐+3' }]);
+  assert.deepEqual(Stage.hitLogs({ kind: 'reflect', shooterId: 'p0', targetId: 'p1', pierce: true }, nameOf),
+    [{ type: 'reflect', text: '🔁 ママ が パパ の つらぬく たまを はねかえした！' }]);
+});
+
+test('hitLogs: the 1い bonus gets its own line and the numbers add up to the points', () => {
+  const lines = Stage.hitLogs({ kind: 'hit', shooterId: 'p1', targetId: 'p0', byReflection: false, points: 2, bounty: 1 }, nameOf);
+  assert.deepEqual(lines, [
+    { type: 'hit', text: '💥 ママ の たまが パパ に あたった！ ⭐+1' },
+    { type: 'hit', text: '👑 ママ は 1いに あてた！ ⭐+1' },
+  ]);
+  // ラストスパート（3+1）・ほし 2ばい（2+2）
+  assert.ok(Stage.hitLogs({ kind: 'hit', shooterId: 'p1', targetId: 'p0', points: 4, bounty: 1 }, nameOf)[0].text.endsWith('⭐+3'));
+  assert.ok(Stage.hitLogs({ kind: 'hit', shooterId: 'p1', targetId: 'p0', points: 4, bounty: 2 }, nameOf)[1].text.endsWith('⭐+2'));
+});
+
+test('hitLogs: a spurt guard that blocks says the ammo it gained', () => {
+  assert.deepEqual(Stage.hitLogs({ kind: 'blocked', shooterId: 'p0', targetId: 'p1', points: 0, gain: 1 }, nameOf),
+    [{ type: 'block', text: '🛡️ ママ が パパ の たまを ふせいだ！ たま+1' }]);
+});
+
+test('starLog: trading ammo for ⭐ on a calm turn', () => {
+  assert.equal(Stage.starLog('パパ', { id: 'p0', points: 1 }), '⭐ パパ は たまを ⭐に かえた！ ⭐+1');
+  assert.equal(Stage.starLog('ママ', { id: 'p1', points: 2 }), '⭐ ママ は たまを ⭐に かえた！ ⭐+2');
+});
+
+test('starNote: the calm ⭐ button says what it costs and gives', () => {
+  assert.equal(Stage.starNote(1), 'たま 1こ → ⭐1');
+  assert.equal(Stage.starNote(2), 'たま 1こ → ⭐2');
+});
+
+test('bigStarLog: the first holder gets it, later it is taken, no move no line', () => {
+  assert.equal(Stage.bigStarLog({ from: null, to: 'p1' }, nameOf), '🌟 ママ が でか⭐を ゲット！');
+  assert.equal(Stage.bigStarLog({ from: 'p1', to: 'p2' }, nameOf), '🌟 たろう が ママ から でか⭐を うばった！');
+  assert.equal(Stage.bigStarLog(null, nameOf), '');
+  assert.equal(Stage.bigStarLog(undefined, nameOf), '');
+});
+
+test('autoNotes: who was decided for, in a fixed order', () => {
+  assert.deepEqual(Stage.autoNotes({ unaligned: ['パパ'], full: ['ママ', 'たろう'], onlyCharge: ['じろう'] }), [
+    'パパ は だれとも ならんでいないので じどうで ためる',
+    'ママ・たろう は たまが いっぱいなので たま1こを ⭐に かえる',
+    'じろう は ためるしか できないので じどうで ためる',
+  ]);
+  assert.deepEqual(Stage.autoNotes({}), []);
+});
+
+test('calmHint: the public calm choice is announced by name', () => {
+  assert.equal(Stage.calmHint(['パパ', 'ママ']), 'パパ・ママ は だれとも ならんでいない！ ためる？ ⭐に かえる？');
+});
+
+// ---------- ボーナス⭐はっぴょう・けっか ----------
+test('awardPlus: each award shows its own points (でか⭐ is +3)', () => {
+  assert.equal(Stage.awardPlus({ key: 'shots', points: 1 }), '⭐+1');
+  assert.equal(Stage.awardPlus({ key: 'bigStar', points: 3 }), '⭐+3');
+  assert.equal(Stage.awardPlus({ key: 'old' }), '⭐+1'); // points が ない ふるい形は +1
+});
+
+test('awardDesc: count awards say how many times, でか⭐ does not', () => {
+  assert.equal(Stage.awardDesc({ key: 'shots', desc: 'いちばん たくさん うった', value: 4 }), 'いちばん たくさん うった（4かい）');
+  assert.equal(Stage.awardDesc({ key: 'bigStar', desc: 'さいごに でか⭐を もっていた', value: 3 }), 'さいごに でか⭐を もっていた');
+});
+
+test('resultStats: hits landed, hits taken and ⭐ gathered (no more pickups)', () => {
+  assert.equal(Stage.resultStats({ landedCount: 3, hitCount: 1, gatherCount: 2 }), 'あてた 3・あてられた 1・あつめた 2');
+  assert.equal(Stage.resultStats({ landedCount: 0, hitCount: 0 }), 'あてた 0・あてられた 0・あつめた 0');
+});
+
+// ---------- あそびかた（レビューの指摘：1いどうしで あてても ボーナスは ない） ----------
+test('rules: the 1い bonus is for a player who is not 1い', () => {
+  const html = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'index.html'), 'utf8');
+  const line = html.split('\n').find((l) => l.includes('1いの 人に') || l.includes('1いに あてたら'));
+  assert.ok(line, 'the rules mention the 1い bonus');
+  assert.match(line, /1いじゃない 人が/);
 });

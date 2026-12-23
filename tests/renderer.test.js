@@ -284,7 +284,7 @@ test('faces: a guard braces, and everyone looks normal when nothing is happening
   try { assert.equal(r.faceOf(p1, r.resolution.t0 + 10).mood, 'brace'); } finally { r.cancel('resolution'); }
 });
 
-test('faces: a hopping piece looks where it is going, and a star pickup makes it happy', () => {
+test('faces: a hopping piece looks where it is going', () => {
   const g = new E.GameManager();
   g.setupGame([{ name: 'A' }, { name: 'B' }], 5, { seed: 'mv' });
   const p0 = g.players.get('p0');
@@ -296,8 +296,6 @@ test('faces: a hopping piece looks where it is going, and a star pickup makes it
     assert.equal(f.mood, 'hop');
     assert.deepEqual(f.look, { x: 1, y: 0 });
   } finally { r.cancel('move'); }
-  r.playPickups([{ id: 'p0', pos: { x: 2, y: 2 }, points: 1 }]);
-  try { assert.equal(r.faceOf(p0, r.pickup.t0 + 50).mood, 'happy'); } finally { r.cancel('pickup'); }
 });
 
 // p0 と p1 が向かい合い、p2 はだれとも並ばない盤
@@ -314,7 +312,7 @@ test('playShowdown makes the facing players glare at each other and keeps the re
   const g = showdownGame();
   const pairs = g.getShowdownPairs();
   assert.deepEqual(pairs, [['p0', 'p1']]);
-  const r = Object.assign(bareRenderer(g), { starSeen: new Map() });
+  const r = bareRenderer(g);
   const first = r.playShowdown(pairs, { final: true }, 5000);
   assert.ok(r.showdown);
   assert.equal(r.showdown.final, true);
@@ -336,7 +334,7 @@ test('playShowdown makes the facing players glare at each other and keeps the re
 });
 
 test('playShowdown with no pairs resolves right away', async () => {
-  const r = Object.assign(bareRenderer(showdownGame()), { starSeen: new Map() });
+  const r = bareRenderer(showdownGame());
   const p = r.playShowdown([]);
   assert.ok(!r.showdown);
   await p;
@@ -437,7 +435,7 @@ test('the board keeps this turn\'s stars out of the ranks until the bullet lands
 
 test('the score is part of the signature, and a rank change pops the badge only for a moment', () => {
   const g = showdownGame();
-  const r = Object.assign(bareRenderer(g), { starSeen: new Map(), rankSeen: new Map(), focusId: null });
+  const r = Object.assign(bareRenderer(g), { rankSeen: new Map(), focusId: null });
   const before = r.signature();
   g.players.get('p1').score = 2;
   assert.notEqual(r.signature(), before, 'a new score redraws the board');
@@ -454,7 +452,7 @@ test('the score is part of the signature, and a rank change pops the badge only 
   r.lastSig = r.signature();
   assert.equal(r.needsFrame(6010), true);
   // 動きを減らす設定なら、ぽんとしない
-  const q = Object.assign(bareRenderer(showdownGame()), { starSeen: new Map(), rankSeen: new Map(), focusId: null, reduced: true });
+  const q = Object.assign(bareRenderer(showdownGame()), { rankSeen: new Map(), focusId: null, reduced: true });
   q.game.players.get('p2').score = 1;
   q.trackRanks(1000);
   q.lastSig = q.signature(); q.wasBusy = false;
@@ -464,7 +462,7 @@ test('the score is part of the signature, and a rank change pops the badge only 
 test('the hot spurt board does not keep redrawing when nothing moves', () => {
   const g = showdownGame();
   g.maxTurns = 8; g.currentTurn = 7;
-  const r = Object.assign(bareRenderer(g), { starSeen: new Map(), rankSeen: new Map(), focusId: null });
+  const r = Object.assign(bareRenderer(g), { rankSeen: new Map(), focusId: null });
   assert.equal(r.heat(), 1);
   assert.equal(r.isSpurt(), true);
   r.lastSig = r.signature(); r.wasBusy = false;
@@ -478,7 +476,7 @@ test('the board heat and the spurt marks follow the turn being resolved, not the
   const { g, result } = duelAt(5, { type: 'guard' });
   assert.equal(g.isLastSpurt(), true);
   assert.equal(result.spurt, false);
-  const r = Object.assign(bareRenderer(g), { starSeen: new Map(), rankSeen: new Map() });
+  const r = Object.assign(bareRenderer(g), { rankSeen: new Map() });
   r.showReveal(result.actions);
   try {
     assert.equal(r.reveal.spurt, false);
@@ -498,29 +496,43 @@ test('the board heat and the spurt marks follow the turn being resolved, not the
   try { assert.equal(r2.reveal.spurt, true); } finally { r2.cancel('reveal'); }
 });
 
-test('spurt guard: a block flashes a gold shield and shows +1⭐ over the blocker', () => {
-  const { g: g2, result: res2 } = duelAt(6, { type: 'guard' });
-  assert.equal(res2.hits.find(h => h.kind === 'blocked').points, 1);
-  const r2 = bareRenderer(g2);
-  r2.playResolution(res2);
+test('spurt guard: a block shows たま +1 beside the blocker (no ⭐), and the dots wait for it', () => {
+  const { g, result } = duelAt(6, { type: 'guard' }, 1);
+  const blocked = result.hits.find(h => h.kind === 'blocked');
+  assert.equal(blocked.points, 0);
+  assert.equal(blocked.gain, 1);
+  const p1 = g.players.get('p1');
+  assert.equal(p1.ammo, 2);
+  const r = bareRenderer(g);
+  r.showReveal(result.actions);
+  try { assert.equal(r.shownAmmo(p1, r.reveal.t0 + 10), 1, 'not during the reveal'); } finally { r.cancel('reveal'); }
+  r.playResolution(result);
   try {
-    const at = hitAt(r2) + GameRenderer.HITSTOP_MS.blocked + 200;
-    r2.update(at);
-    const guard = r2.effects.find(e => e.type === 'guard' && e.id === 'p1');
-    assert.ok(guard && guard.gold, 'gold shield');
-    const pts = r2.effects.find(e => e.type === 'points' && e.text === '+1⭐');
-    assert.ok(pts, '+1⭐');
-    assert.deepEqual(pts.pos, g2.players.get('p1').pos);
-  } finally { r2.cancel('resolution'); }
-  // ラストスパートの前は ⭐ なし、ふつうの盾
-  const { g: g3, result: res3 } = duelAt(0, { type: 'guard' });
-  const r3 = bareRenderer(g3);
-  r3.playResolution(res3);
-  try {
-    r3.update(hitAt(r3) + GameRenderer.HITSTOP_MS.blocked + 200);
-    assert.equal(r3.effects.some(e => e.type === 'points'), false);
-    assert.ok(!r3.effects.find(e => e.type === 'guard').gold);
-  } finally { r3.cancel('resolution'); }
+    const at = hitAt(r) + GameRenderer.HITSTOP_MS.blocked;
+    assert.equal(r.shownAmmo(p1, at - 1), 1, 'the old ammo until the block');
+    r.update(at + 200);
+    const guard = r.effects.find(e => e.type === 'guard' && e.id === 'p1');
+    assert.ok(guard && guard.charged && !guard.gold, 'a charged (not gold) shield');
+    const plus = r.effects.find(e => e.type === 'points' && e.ammo);
+    assert.ok(plus && plus.text === '+1' && plus.side, 'たま +1 beside the blocker');
+    assert.deepEqual(plus.pos, p1.pos);
+    assert.equal(r.effects.some(e => e.type === 'points' && e.text.includes('⭐')), false, 'no ⭐ for a block');
+    assert.equal(r.shownAmmo(p1, plus.t0 - 1), 1);
+    assert.equal(r.shownAmmo(p1, plus.t0), 2, 'the dot fills with the +1');
+    assert.equal(r.shownScores(at + 200).get('p1'), 0);
+  } finally { r.cancel('resolution'); }
+  // たまが いっぱいなら +1 は出ない。ラストスパートの前は ふつうの盾
+  for (const [turn, ammo] of [[6, 3], [0, 1]]) {
+    const { g: g2, result: res2 } = duelAt(turn, { type: 'guard' }, ammo);
+    const r2 = bareRenderer(g2);
+    r2.playResolution(res2);
+    try {
+      r2.update(hitAt(r2) + GameRenderer.HITSTOP_MS.blocked + 200);
+      assert.equal(r2.effects.some(e => e.type === 'points'), false, `turn ${turn} ammo ${ammo}`);
+      assert.ok(!r2.effects.find(e => e.type === 'guard').charged);
+      assert.ok(r2.effects.some(e => e.type === 'hit' && e.text === 'ガード！'));
+    } finally { r2.cancel('resolution'); }
+  }
 });
 
 test('spurt charge: a double charge with +2, and a bigger +3⭐ for a hit', () => {
@@ -581,8 +593,16 @@ const fakeCtx = () => {
   });
 };
 const drawable = (g, extra = {}) => Object.assign(bareRenderer(g), {
-  starSeen: new Map(), rankSeen: new Map(), focusId: null, ctx: fakeCtx(), viewSize: 60 * g.mapSize + 32, dpr: 1,
+  rankSeen: new Map(), focusId: null, ctx: fakeCtx(), viewSize: 60 * g.mapSize + 32, dpr: 1,
 }, extra);
+// 1ターンを acts（{ p0: { type: ... }, ... }。書いていない人は ためる）で解決する
+const play = (g, acts) => g.resolveTurn(new Map(Object.entries(acts)));
+// 時計を t にとめて 描く
+const drawAt = (r, t) => {
+  const real = performance.now;
+  performance.now = () => t;
+  try { r.draw(); } finally { performance.now = real; }
+};
 // p0 と p1 が向かい合い、p2 は CPU。ギミックはぜんぶオン
 const gimmickGame = () => {
   const g = new E.GameManager();
@@ -608,36 +628,153 @@ test('the remaining guards are part of the signature', () => {
   assert.notEqual(r.signature(), one);
 });
 
-test('ammo boxes and the big star are part of the signature', () => {
+test('board stars are gone: no star pickups, no star rain, and game.stars is never read', () => {
+  const g = gimmickGame();
+  const r = drawable(g);
+  for (const m of ['playPickups', 'drawStars', 'drawStarRain', 'happeningStarRain', 'starHidden', 'landedPopStart']) assert.equal(typeof r[m], 'undefined', m);
+  assert.equal('starRain' in GameRenderer.HAPPENING_BUILDERS, false);
+  assert.equal(GameRenderer.HAPPENING_BUILDERS.double, 'happeningDouble');
+  const before = r.signature();
+  g.stars = [{ x: 1, y: 1 }, { x: 3, y: 3, big: true }];
+  assert.equal(r.signature(), before, 'leftover stars on the game are ignored');
+  r.draw();
+  assert.equal(r.ctx.texts.filter(s => s === '3').length, 2, 'nothing drawn for them (only the coordinates)');
+});
+
+test('ammo boxes and the big star holder are part of the signature', () => {
   const g = gimmickGame();
   const r = drawable(g);
   assert.equal(g.boxes.length, 2);
-  assert.equal(g.stars.filter(s => s.big).length, 1);
+  assert.equal(g.bigStarHolder, null);
   const before = r.signature();
   const box = g.boxes.pop();
   assert.notEqual(r.signature(), before, 'a box taken');
   g.boxes.push(box);
   assert.equal(r.signature(), before);
-  const big = g.stars.find(s => s.big);
-  big.big = false;
-  assert.notEqual(r.signature(), before, 'the big star is drawn differently');
+  g.bigStarHolder = 'p1';
+  const held = r.signature();
+  assert.notEqual(held, before, 'the big star shows up on its holder');
+  g.bigStarHolder = 'p0';
+  assert.notEqual(r.signature(), held, 'the big star changed hands');
+  const later = performance.now() + 1e6;
+  r.lastSig = r.signature(); r.wasBusy = false;
+  assert.equal(r.needsFrame(later), false, 'the board rests');
+  g.bigStarHolder = 'p1';
+  assert.equal(r.needsFrame(later), true, 'and redraws when the holder changes');
 });
 
-test('the board draws guard shields, boxes, the big star with its 3 and CPU cards without errors', () => {
+test('the board draws guard shields, boxes, the big star on its holder with its 3 and CPU cards without errors', () => {
   const g = gimmickGame();
   const r = drawable(g);
   r.setCpuReady(['p2']);
   r.draw();
-  // 「3」は 座標の数字に 2つ（たてと よこ）、でか⭐ に 1つ
+  // 「3」は 座標の数字に 2つ（たてと よこ）。でか⭐ は もっている人が いるときだけ 1つ
   const threes = () => r.ctx.texts.filter(s => s === '3').length;
-  assert.equal(threes(), 3, 'the 3 on the big star');
+  assert.equal(threes(), 2, 'nobody holds the big star yet');
   assert.ok(r.ctx.texts.includes('？'), 'the face-down card');
+  g.bigStarHolder = 'p1';
+  r.ctx.texts.length = 0;
+  r.draw();
+  assert.equal(r.bigStarHeldBy(performance.now()), 'p1');
+  assert.equal(threes(), 3, 'the 3 on the big star of its holder');
   g.players.get('p0').pos = { ...g.boxes[0] }; // 箱の上に立つ
   g.players.get('p0').ammo = 3;
   r.ctx.texts.length = 0;
   r.setCpuReady(null);
   r.draw();
   assert.equal(r.ctx.texts.includes('？'), false, 'no cards once cleared');
+  // ギミックが オフなら 出さない
+  g.gimmicks.bigStar = false;
+  r.ctx.texts.length = 0;
+  r.draw();
+  assert.equal(threes(), 2);
+  assert.equal(r.bigStarHeldBy(performance.now()), null);
+});
+
+test('the held big star sits at the lower right of its piece, clear of the face, the dots, the rank mark and the name', () => {
+  for (const cs of [24, 34, 46, 60, 100, 180]) {
+    const r = Object.assign(bareRenderer({ players: new Map() }), { cellSize: cs });
+    const cx = 300, cy = 300, R = cs * 0.3;
+    const s = GameRenderer.heldStarAt(cx, cy, cs);
+    const box = { l: s.x - s.outer, r: s.x + s.outer, t: s.y - s.outer, b: s.y + s.outer };
+    assert.ok(s.outer >= 4, `big enough at ${cs}`);
+    // 顔: 目は 右を見て きらきらでも 中心から 0.69R まで。⭐ の 左の とがり（0.951 × 半径）は その外
+    assert.ok(s.x - s.outer * 0.951 >= cx + R * 0.69, `face at ${cs}`);
+    // たまの ● と 盾のしるしの 列（drawAmmo / drawGuards と同じ高さ）より下
+    const L = r.guardLayout(), rowBottom = cy - R - L.r - L.lift + Math.max(L.r, L.h / 2);
+    assert.ok(box.t > rowBottom, `dots at ${cs}`);
+    // 名前（中心 cy + R + 11、高さは いちばん大きくて max(9, cs × 0.22)）より上
+    assert.ok(box.b < cy + R + 11 - Math.max(9, cs * 0.22) / 2, `name at ${cs}`);
+    // 順位のしるしは 駒の 左上。となりの駒の 体には とどかない
+    assert.ok(box.l > cx, `rank mark at ${cs}`);
+    assert.ok(box.r < cx + cs - R, `next piece at ${cs}`);
+  }
+});
+
+test('the big star stays on its old holder until the deciding hit lands, then flies to the shooter', () => {
+  const g = gimmickGame();
+  g.bigStarHolder = 'p1';
+  const result = play(g, { p0: { type: 'shoot', direction: 'right' } });
+  assert.deepEqual(result.bigStarMove, { from: 'p1', to: 'p0' });
+  assert.equal(g.bigStarHolder, 'p0', 'the engine already moved it');
+  const r = drawable(g);
+  r.showReveal(result.actions);
+  try { assert.equal(r.bigStarHeldBy(r.reveal.t0 + 10), 'p1', 'still on the old holder during the reveal'); } finally { r.cancel('reveal'); }
+  r.playResolution(result);
+  try {
+    const mv = r.resolution.bigStar, land = hitAt(r) + GameRenderer.HITSTOP_MS.hit;
+    assert.ok(mv.start >= land, 'flies after the hit lands');
+    assert.equal(r.bigStarHeldBy(land - 1), 'p1');
+    const mid = (mv.start + mv.end) / 2;
+    assert.equal(r.bigStarHeldBy(mid), null, 'in the air');
+    assert.equal(r.bigStarHeldBy(mv.end), 'p0');
+    assert.ok(mv.end <= r.resolution.t0 + r.resolution.ms, 'lands before the resolution ends');
+    r.update(land + 1);
+    assert.ok(r.effects.some(e => e.type === 'starring' && near(e.t0, mv.end) && e.pos.x === 0 && e.pos.y === 2), 'a sparkle where it lands');
+    assert.ok(r.particles.some(p => p.color === '#feca57' && near(p.t0, mv.end)), 'gold sparks where it lands');
+    drawAt(r, mid);
+    assert.equal(r.ctx.texts.filter(s => s === '3').length, 3, 'one big star in the air (and the coordinates)');
+  } finally { r.cancel('resolution'); }
+  assert.equal(r.bigStarHeldBy(0), 'p0');
+  // 動きを減らす設定: みじかく とんで、粒は出さない
+  const g2 = gimmickGame();
+  g2.bigStarHolder = 'p1';
+  const res2 = play(g2, { p0: { type: 'shoot', direction: 'right' } });
+  const q = drawable(g2, { reduced: true });
+  q.playResolution(res2);
+  try {
+    const mv = q.resolution.bigStar;
+    assert.ok(mv.end - mv.start < GameRenderer.BIG_STAR_FLY.fly, 'a shorter flight');
+    q.update(hitAt(q) + GameRenderer.HITSTOP_MS.hit + 1);
+    assert.equal(q.particles.some(p => p.color === '#feca57' && near(p.t0, mv.end)), false, 'no sparks');
+    drawAt(q, (mv.start + mv.end) / 2);
+  } finally { q.cancel('resolution'); }
+});
+
+test('the first hit pops the big star in on the shooter when nobody held it', () => {
+  const g = gimmickGame();
+  const result = play(g, { p0: { type: 'shoot', direction: 'right' } });
+  assert.deepEqual(result.bigStarMove, { from: null, to: 'p0' });
+  const r = drawable(g);
+  r.showReveal(result.actions);
+  try { assert.equal(r.bigStarHeldBy(r.reveal.t0 + 10), null, 'nobody has it yet'); } finally { r.cancel('reveal'); }
+  r.playResolution(result);
+  try {
+    const mv = r.resolution.bigStar;
+    assert.ok(mv.start >= hitAt(r) + GameRenderer.HITSTOP_MS.hit);
+    assert.equal(r.bigStarHeldBy(mv.start - 1), null);
+    assert.equal(r.bigStarHeldBy(mv.end), 'p0');
+    r.update(hitAt(r) + GameRenderer.HITSTOP_MS.hit + 1);
+    assert.ok(r.effects.some(e => e.type === 'starring' && near(e.t0, mv.start) && e.pos.x === 0 && e.pos.y === 2), 'pops with a star ring');
+    drawAt(r, (mv.start + mv.end) / 2);
+    assert.equal(r.ctx.texts.filter(s => s === '3').length, 3);
+  } finally { r.cancel('resolution'); }
+  // ギミックが オフなら うごかない
+  const { g: off, result: res } = duelAt(0);
+  assert.equal(res.bigStarMove, null);
+  const q = bareRenderer(off);
+  q.playResolution(res);
+  try { assert.equal(q.resolution.bigStar, null); } finally { q.cancel('resolution'); }
 });
 
 test('CPU cards: the signature follows them, they pop once and then the board rests', () => {
@@ -677,20 +814,6 @@ test('showReveal clears the CPU cards (the bubbles take their place)', () => {
   } finally { r.cancel('reveal'); }
 });
 
-test('a big star pickup gets a bigger burst and bigger text', () => {
-  const g = gimmickGame();
-  const small = drawable(g), big = drawable(g);
-  small.playPickups([{ id: 'p0', pos: { x: 1, y: 1 }, points: 1 }]);
-  big.playPickups([{ id: 'p0', pos: { x: 1, y: 1 }, points: 3, big: true }]);
-  try {
-    const pts = big.effects.find(e => e.type === 'points');
-    assert.equal(pts.text, '+3⭐');
-    assert.equal(pts.big, true);
-    assert.ok(!small.effects.find(e => e.type === 'points').big);
-    assert.ok(big.particles.length > small.particles.length, 'more sparkles');
-  } finally { small.cancel('pickup'); big.cancel('pickup'); }
-});
-
 test('playBoxPickups bursts the crate with +N ammo and resolves after about 700ms', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const g = gimmickGame();
@@ -714,7 +837,7 @@ test('playBoxPickups bursts the crate with +N ammo and resolves after about 700m
   r.draw();
 });
 
-test('new boxes pop in like new stars', () => {
+test('new boxes pop in', () => {
   const g = gimmickGame();
   const r = drawable(g);
   r.draw();
@@ -722,15 +845,15 @@ test('new boxes pop in like new stars', () => {
   const seen = r.boxSeen.get(`${g.boxes[0].x},${g.boxes[0].y}`);
   assert.ok(Number.isFinite(seen));
   assert.equal(r.needsFrame(seen + 10), true, 'popping');
-  assert.equal(r.needsFrame(seen + GameRenderer.STAR_POP_MS + 1), true, 'one last frame');
-  assert.equal(r.needsFrame(seen + GameRenderer.STAR_POP_MS + 2), false, 'then it rests');
+  assert.equal(r.needsFrame(seen + GameRenderer.BOX_POP_MS + 1), true, 'one last frame');
+  assert.equal(r.needsFrame(seen + GameRenderer.BOX_POP_MS + 2), false, 'then it rests');
 });
 
 test('playHappening resolves at once with nothing to show (and stops the one before)', async () => {
   const r = drawable(gimmickGame());
-  const running = settled(r.playHappening(r.game.applyHappening('starRain')));
-  assert.ok(r.happening, 'a star rain is playing');
-  for (const d of [null, {}, { key: 'starRain', stars: [] }, { key: 'fullAmmo', gains: new Map() }, { key: 'shuffle', from: new Map(), to: new Map() }, { key: 'comeback', winners: [], points: 2 }]) {
+  const running = settled(r.playHappening(r.game.applyHappening('double')));
+  assert.ok(r.happening, 'a ⭐×2 is playing');
+  for (const d of [null, {}, { key: 'double', multiplier: 1 }, { key: 'fullAmmo', gains: new Map() }, { key: 'shuffle', from: new Map(), to: new Map() }, { key: 'comeback', winners: [], points: 2 }]) {
     const s = settled(r.playHappening(d));
     await flush();
     assert.equal(s.done, true, JSON.stringify(d));
@@ -750,7 +873,7 @@ test('playHappening plays every happening for 1.2 to 1.8 seconds, shorter with r
     r.cancel('happening');
     return ms;
   };
-  for (const key of ['starRain', 'fullAmmo', 'shuffle', 'comeback']) {
+  for (const key of ['double', 'fullAmmo', 'shuffle', 'comeback']) {
     const normal = msOf(false, key), calm = msOf(true, key);
     assert.ok(normal >= 1200 && normal <= 1800, `${key} ${normal}`);
     assert.ok(calm < normal, `${key} reduced ${calm}`);
@@ -759,14 +882,14 @@ test('playHappening plays every happening for 1.2 to 1.8 seconds, shorter with r
   const g = gimmickGame();
   g.players.get('p0').score = 2;
   const q = drawable(g, { reduced: true });
-  for (const key of ['starRain', 'fullAmmo', 'comeback']) {
+  for (const key of ['double', 'fullAmmo', 'comeback']) {
     q.playHappening(g.applyHappening(key));
     assert.equal(q.effects.some(e => e.type === 'shake' || e.type === 'flash'), false, key);
   }
   q.cancel('happening');
   // 重ねて呼ぶと前のものは打ち切られる
   const r = drawable(gimmickGame());
-  const first = settled(r.playHappening(r.game.applyHappening('starRain')));
+  const first = settled(r.playHappening(r.game.applyHappening('double')));
   const second = settled(r.playHappening(r.game.applyHappening('fullAmmo')));
   await flush();
   assert.equal(first.done, true);
@@ -777,28 +900,234 @@ test('playHappening plays every happening for 1.2 to 1.8 seconds, shorter with r
   assert.equal(second.done, true);
 });
 
-test('star rain: the new stars stay hidden until they land', () => {
+test('double: a ✨ ⭐×2 pops over the board (just a fade with reduced motion)', () => {
   const g = gimmickGame();
   const r = drawable(g);
-  const d = g.applyHappening('starRain');
-  assert.equal(d.stars.length, 3);
+  const d = g.applyHappening('double');
+  assert.deepEqual(d, { key: 'double', multiplier: 2 });
   r.playHappening(d);
   try {
-    const hp = r.happening, t0 = hp.t0;
-    for (const st of d.stars) assert.equal(r.starHidden(st, t0 + 1), true, 'hidden while falling');
-    const old = g.stars.find(st => !d.stars.includes(st));
-    assert.equal(r.starHidden(old, t0 + 1), false, 'the stars already on the board stay');
-    const lands = hp.falls.map(f => f.land);
-    assert.ok(lands.every(l => l > t0 && l < t0 + hp.ms), 'they land before it ends');
-    for (const st of d.stars) assert.equal(r.starHidden(st, Math.max(...lands)), false, 'shown after landing');
-    // 着いた ⭐ は 小さくなってから出なおさない（落ちてきた大きさのまま、少し はずんで止まる）
-    const real = performance.now;
-    const f = hp.falls[0], k = `${f.x},${f.y}`;
-    try { performance.now = () => f.land + 5; r.draw(); } finally { performance.now = real; }
-    const pop = GameRenderer.popIn((f.land + 5 - r.starSeen.get(k)) / GameRenderer.STAR_POP_MS);
-    assert.ok(pop >= 0.95, `landed at full size (${pop.toFixed(2)})`);
+    const hp = r.happening, b = hp.banner;
+    assert.ok(b && b.t0 >= hp.t0 && b.t0 + b.dur <= hp.t0 + hp.ms, 'the banner fits in the happening');
+    assert.ok(r.effects.some(e => e.type === 'flash' && e.t0 === b.t0), 'a gold flash when it pops');
+    assert.ok(r.particles.length > 0, 'sparkles');
+    drawAt(r, b.t0 + b.dur / 2);
+    assert.ok(r.ctx.texts.includes('×2'), '×2');
+    assert.ok(r.ctx.texts.includes('ほし 2ばい！'));
+    r.ctx.texts.length = 0;
+    drawAt(r, b.t0 - 1);
+    assert.equal(r.ctx.texts.includes('×2'), false, 'not before it pops');
+    drawAt(r, b.t0 + b.dur + 1);
+    assert.equal(r.ctx.texts.includes('×2'), false, 'gone at the end');
   } finally { r.cancel('happening'); }
-  assert.equal(r.starHidden(d.stars[0], 0), false, 'never hidden once it is over');
+  const q = drawable(gimmickGame(), { reduced: true });
+  q.playHappening({ key: 'double', multiplier: 2 });
+  try {
+    assert.equal(q.effects.some(e => e.type === 'flash' || e.type === 'shake'), false);
+    assert.equal(q.particles.length, 0);
+    const b = q.happening.banner;
+    drawAt(q, b.t0 + b.dur / 2);
+    assert.ok(q.ctx.texts.includes('×2'));
+  } finally { q.cancel('happening'); }
+});
+
+// ==================== つらぬく・ガード ブレイク・ほしあつめ・1いボーナス（2026-12-23） ====================
+// p0（0,2）が 右へ つらぬく（たま2）、p1（4,2）が p1Action
+const pierceDuel = (p1Action, turn = 0, p1Ammo = 2) => {
+  const g = new E.GameManager();
+  g.setupGame([{ name: 'A' }, { name: 'B' }], 5, { seed: 'pc', maxTurns: 8 });
+  g.currentTurn = turn;
+  g.players.get('p0').pos = { x: 0, y: 2 };
+  g.players.get('p1').pos = { x: 4, y: 2 };
+  g.players.get('p0').ammo = 2;
+  g.players.get('p1').ammo = p1Ammo;
+  return { g, result: play(g, { p0: { type: 'pierce', direction: 'right' }, p1: p1Action }) };
+};
+
+test('pierce: the reveal shows ⚡ with the arrow, and the bullet flies as a lance pointing the way it goes', () => {
+  assert.equal(GameRenderer.ACTION_ICONS.pierce, '⚡');
+  assert.equal(GameRenderer.ACTION_ICONS.star, '⭐');
+  const { g, result } = pierceDuel({ type: 'reflect' });
+  assert.equal(result.actions.get('p0').type, 'pierce');
+  const r = drawable(g);
+  r.showReveal(result.actions);
+  try {
+    drawAt(r, r.reveal.t0 + 300);
+    assert.ok(r.ctx.texts.includes('⚡'), '⚡');
+    assert.ok(r.ctx.texts.includes('→'), 'and the arrow');
+    const f = r.faceOf(g.players.get('p0'), r.reveal.t0 + 300);
+    assert.equal(f.mood, 'aim');
+    assert.deepEqual(f.look, { x: 1, y: 0 });
+  } finally { r.cancel('reveal'); }
+  r.playResolution(result);
+  try {
+    const tr = r.resolution.trails[0];
+    assert.equal(tr.pierce, true);
+    assert.ok(r.resolution.shooters.some(s => s.id === 'p0' && s.pierce), 'aims like a shot');
+    assert.ok(r.effects.some(e => e.type === 'muzzle' && e.id === 'p0' && e.pierce));
+    assert.deepEqual(r.headDir(tr, 0), { x: 1, y: 0 }, 'points right on the way out');
+    assert.deepEqual(r.headDir(tr, 5), { x: -1, y: 0 }, 'points back after the reflect');
+    const t0 = r.resolution.t0;
+    for (const s of [-0.5, 0.5, 2.5, 6, 9]) drawAt(r, t0 + GameRenderer.LAUNCH_MS + s * GameRenderer.STEP_MS);
+  } finally { r.cancel('resolution'); }
+  // ふつうの弾は やりではない
+  const { g: g2, result: res2 } = duelAt(0);
+  const r2 = bareRenderer(g2);
+  r2.playResolution(res2);
+  try {
+    assert.equal(r2.resolution.trails[0].pierce, false);
+    assert.ok(!r2.resolution.shooters[0].pierce);
+  } finally { r2.cancel('resolution'); }
+});
+
+test('guard break: a pierce shatters the shield with ガード ブレイク！ instead of ガード！', () => {
+  const { g, result } = pierceDuel({ type: 'guard' });
+  const hit = result.hits[0];
+  assert.equal(hit.kind, 'hit');
+  assert.equal(hit.brokeGuard, true);
+  const r = drawable(g);
+  r.playResolution(result);
+  try {
+    const at = hitAt(r), stop = GameRenderer.HITSTOP_MS.break;
+    assert.ok(stop > GameRenderer.HITSTOP_MS.hit, 'a longer hit-stop for the crack');
+    assert.equal(r.resolution.ms, GameRenderer.LAUNCH_MS + 4 * GameRenderer.STEP_MS + GameRenderer.RESOLUTION_TAIL_MS + stop);
+    assert.equal(r.shieldUp('p1', at - 1), true, 'the shield is up until the lance arrives');
+    assert.equal(r.shieldUp('p1', at + 1), false, 'and gone once it breaks');
+    r.update(at + 1);
+    const sh = r.effects.find(e => e.type === 'shatter' && e.id === 'p1');
+    assert.ok(sh && near(sh.t0, at) && sh.stop === stop && sh.fly, 'the shield cracks during the hit-stop, then flies apart');
+    r.update(at + stop + 20);
+    const texts = r.effects.filter(e => e.type === 'hit');
+    assert.deepEqual(texts.map(e => e.text), ['ガード ブレイク！']);
+    assert.equal(texts[0].style, 'break');
+    assert.equal(r.effects.some(e => e.type === 'guard'), false, 'no block shield');
+    assert.ok(r.effects.some(e => e.type === 'dizzy' && e.id === 'p1'));
+    assert.ok(r.effects.some(e => e.type === 'points' && e.text === '+1⭐'));
+    assert.ok(r.particles.some(p => p.color === '#2ed573'), 'green shards');
+    for (const t of [at + stop / 2, at + stop + 100, at + stop + 400]) drawAt(r, t);
+  } finally { r.cancel('resolution'); }
+  // 動きを減らす設定: 盾は われて 消えるだけ（とばない。粒・ゆれ・光なし）
+  const q = pierceDuel({ type: 'guard' });
+  const rq = drawable(q.g, { reduced: true });
+  rq.playResolution(q.result);
+  try {
+    const at = hitAt(rq), stop = GameRenderer.HITSTOP_MS.break;
+    rq.update(at + stop + 20);
+    assert.equal(rq.effects.find(e => e.type === 'shatter').fly, false);
+    assert.equal(rq.particles.some(p => p.color === '#2ed573'), false, 'no shards');
+    assert.equal(rq.effects.some(e => e.type === 'shake' || e.type === 'flash'), false);
+    for (const t of [at + stop / 2, at + stop + 100]) drawAt(rq, t);
+  } finally { rq.cancel('resolution'); }
+});
+
+// レビューの指摘：わられた まもるが そのあとの 弾を ふせいで、盾・「ガード！」・たま+1 が また出ていた
+test('guard break then a second bullet in the last spurt: it just hits, and the shield does not come back', () => {
+  const g = new E.GameManager();
+  g.setupGame([{ name: 'G' }, { name: 'A' }, { name: 'B' }], 7, { seed: 'gb', maxTurns: 8 });
+  g.currentTurn = 6;
+  const at = (id, x, y, ammo) => { const p = g.players.get(id); p.pos = { x, y }; p.ammo = ammo; };
+  at('p0', 3, 3, 1); at('p1', 2, 3, 2); at('p2', 5, 3, 1);
+  const result = play(g, { p0: { type: 'guard' }, p1: { type: 'pierce', direction: 'right' }, p2: { type: 'shoot', direction: 'left' } });
+  const r = drawable(g);
+  r.playResolution(result);
+  try {
+    const end = r.resolution.t0 + r.resolution.ms;
+    const texts = [];
+    let shield = false;
+    for (let t = r.resolution.t0; t <= end; t += 20) {
+      r.update(t);
+      for (const e of r.effects) if (e.type === 'hit' && !texts.includes(e.text)) texts.push(e.text);
+      if (r.effects.some(e => e.type === 'guard')) shield = true;
+      if (t > r.resolution.t0 + GameRenderer.LAUNCH_MS + 2 * GameRenderer.STEP_MS) assert.equal(r.shieldUp('p0', t), false, `no shield after the break (t=${t - r.resolution.t0})`);
+    }
+    assert.deepEqual(texts, ['ガード ブレイク！', 'ヒット！']);
+    assert.equal(shield, false, 'no block shield');
+    for (const t of [end - 300, end]) drawAt(r, t);
+  } finally { r.cancel('resolution'); }
+});
+
+test('calm ⭐: a たま dot turns into a ⭐ that pops up as +1⭐ (+2⭐ on a double turn), and the board waits for it', () => {
+  const g = gimmickGame();
+  const p2 = g.players.get('p2');
+  p2.ammo = 2;
+  const result = play(g, { p2: { type: 'star' } });
+  assert.deepEqual(result.stars, [{ id: 'p2', points: 1 }]);
+  assert.equal(p2.ammo, 1);
+  assert.equal(p2.score, 1);
+  const r = drawable(g);
+  r.showReveal(result.actions);
+  try {
+    const t = r.reveal.t0 + 300;
+    assert.equal(r.shownScores(t).get('p2'), 0, 'no ⭐ during the reveal');
+    assert.equal(r.shownAmmo(p2, t), 2, 'the dot is still there');
+    drawAt(r, t);
+    assert.ok(r.ctx.texts.includes('⭐'), 'the ⭐ bubble');
+    assert.equal(r.faceOf(p2, t).mood, 'sparkle');
+  } finally { r.cancel('reveal'); }
+  r.playResolution(result);
+  try {
+    const ga = r.effects.find(e => e.type === 'gather' && e.id === 'p2');
+    assert.ok(ga, 'the dot turns into a ⭐');
+    assert.equal(ga.slot, 1, 'the last filled dot');
+    const pts = r.effects.find(e => e.type === 'points' && e.text === '+1⭐');
+    assert.ok(pts && pts.t0 > ga.t0, '+1⭐ pops after the dot turns');
+    assert.deepEqual(pts.pos, p2.pos);
+    assert.equal(r.shownAmmo(p2, ga.t0 - 1), 2);
+    assert.equal(r.shownAmmo(p2, ga.t0), 1);
+    assert.equal(r.shownScores(pts.t0 - 1).get('p2'), 0);
+    assert.equal(r.shownScores(pts.t0).get('p2'), 1);
+    assert.ok(pts.t0 < r.resolution.t0 + r.resolution.ms, 'within the resolution');
+    assert.equal(r.faceOf(p2, pts.t0 + 10).mood, 'happy');
+    for (const t of [ga.t0 + 10, (ga.t0 + pts.t0) / 2, pts.t0 + 50, pts.t0 + 300]) drawAt(r, t);
+  } finally { r.cancel('resolution'); }
+  // ほし 2ばい の ターン
+  g.doubleTurn = g.currentTurn;
+  const res2 = play(g, { p2: { type: 'star' } });
+  assert.equal(res2.multiplier, 2);
+  const r2 = drawable(g);
+  r2.playResolution(res2);
+  try { assert.ok(r2.effects.some(e => e.type === 'points' && e.text === '+2⭐')); } finally { r2.cancel('resolution'); }
+  // 動きを減らす設定: 粒なし
+  g.players.get('p2').ammo = 2;
+  const res3 = play(g, { p2: { type: 'star' } });
+  const q = drawable(g, { reduced: true });
+  q.playResolution(res3);
+  try {
+    assert.ok(q.effects.some(e => e.type === 'gather'));
+    assert.equal(q.particles.some(p => p.color === '#feca57'), false);
+    const ga = q.effects.find(e => e.type === 'gather');
+    for (const t of [ga.t0 + 10, ga.t0 + ga.dur - 10]) drawAt(q, t);
+  } finally { q.cancel('resolution'); }
+});
+
+test('bounty: hitting the leader shows the total with a 1いボーナス line', () => {
+  const g = new E.GameManager();
+  g.setupGame([{ name: 'A' }, { name: 'B' }], 5, { seed: 'bt', maxTurns: 8 });
+  g.players.get('p0').pos = { x: 0, y: 2 };
+  g.players.get('p1').pos = { x: 4, y: 2 };
+  g.players.get('p1').score = 2;
+  const result = play(g, { p0: { type: 'shoot', direction: 'right' } });
+  assert.equal(result.hits[0].points, 2);
+  assert.equal(result.hits[0].bounty, 1);
+  const r = drawable(g);
+  r.playResolution(result);
+  try {
+    const after = hitAt(r) + GameRenderer.HITSTOP_MS.hit + 20;
+    r.update(after);
+    const pts = r.effects.find(e => e.type === 'points' && e.text === '+2⭐');
+    assert.ok(pts, 'the total');
+    assert.equal(pts.sub, '1いボーナス +1');
+    drawAt(r, after + 100);
+    assert.ok(r.ctx.texts.includes('+2⭐') && r.ctx.texts.includes('1いボーナス +1'));
+  } finally { r.cancel('resolution'); }
+  // 1いでない人に 当てたら ボーナスの行は出ない
+  const { g: g2, result: res2 } = duelAt(0);
+  const r2 = bareRenderer(g2);
+  r2.playResolution(res2);
+  try {
+    r2.update(hitAt(r2) + GameRenderer.HITSTOP_MS.hit + 20);
+    assert.ok(!r2.effects.find(e => e.type === 'points').sub);
+  } finally { r2.cancel('resolution'); }
 });
 
 test('full ammo: a charge burst on everyone, +N where ammo went up, and the dots fill with the pop', () => {
