@@ -316,14 +316,13 @@ test('happeningLog: the double turn follows the multiplier, and there is no star
   }
 });
 
-// ---------- ひろったもの（盤の ⭐ は 2026-12-23 で なくなった。たまボックスだけ） ----------
+// ---------- ひろったもの（盤の ⭐ は 2026-12-23、たまボックスは 2026-12-24 で なくなった） ----------
 test('pickupLog is gone with the board stars', () => {
   assert.equal(Stage.pickupLog, undefined);
 });
 
-test('boxLog: the ammo box line with the ammo gained', () => {
-  assert.equal(Stage.boxLog('たろう', { gain: 2 }), '📦 たろう が たまボックスを ひろった！ たま +2');
-  assert.equal(Stage.boxLog('たろう', { gain: 1 }), '📦 たろう が たまボックスを ひろった！ たま +1');
+test('boxLog is gone with the ammo box', () => {
+  assert.equal(Stage.boxLog, undefined);
 });
 
 // ---------- けっかの ログ（2026-12-23: つらぬく・まもりを わる・1いボーナス・ほしあつめ・でか⭐） ----------
@@ -363,6 +362,132 @@ test('hitLogs: the 1い bonus gets its own line and the numbers add up to the po
 test('hitLogs: a spurt guard that blocks says the ammo it gained', () => {
   assert.deepEqual(Stage.hitLogs({ kind: 'blocked', shooterId: 'p0', targetId: 'p1', points: 0, gain: 1 }, nameOf),
     [{ type: 'block', text: '🛡️ ママ が パパ の たまを ふせいだ！ たま+1' }]);
+});
+
+// ---------- うつで 当てたら たま+1・つらぬくが くだける（2026-12-24） ----------
+test('hitLogs: a うつ hit that gave the ammo back says たま+N after the ⭐', () => {
+  assert.deepEqual(Stage.hitLogs({ kind: 'hit', shooterId: 'p0', targetId: 'p1', byReflection: false, points: 1, bounty: 0, refund: 1 }, nameOf),
+    [{ type: 'hit', text: '💥 パパ の たまが ママ に あたった！ ⭐+1 たま+1' }]);
+  // 1いボーナスは べつの行のまま（たま は 当たりの 行に）
+  assert.deepEqual(Stage.hitLogs({ kind: 'hit', shooterId: 'p1', targetId: 'p0', byReflection: false, points: 4, bounty: 1, refund: 1 }, nameOf).map((l) => l.text),
+    ['💥 ママ の たまが パパ に あたった！ ⭐+3 たま+1', '👑 ママ は 1いに あてた！ ⭐+1']);
+  // つらぬく・はねかえした たまは もどらない（refund 0）。refund の ない 古い形も 書かない
+  for (const h of [
+    { kind: 'hit', shooterId: 'p0', targetId: 'p2', byReflection: false, pierce: true, points: 1, bounty: 0, refund: 0 },
+    { kind: 'hit', shooterId: 'p1', targetId: 'p0', byReflection: true, points: 1, bounty: 0, refund: 0 },
+    { kind: 'hit', shooterId: 'p0', targetId: 'p1', byReflection: false, points: 1, bounty: 0 },
+  ]) assert.ok(!Stage.hitLogs(h, nameOf)[0].text.includes('たま+'), JSON.stringify(h));
+});
+
+// 弾の 線（bulletTrails の形）。path の 長さは ステップ + 1
+const trail = (bulletId, firedBy, path, end, extra = {}) => ({ bulletId, ownerId: firedBy, firedBy, path, end, isReflected: false, pierce: false, ...extra });
+const xy = (...pts) => pts.map(([x, y]) => ({ x, y }));
+
+test('clashLog: two うつ (or two つらぬく) cancel out as before', () => {
+  assert.equal(Stage.clashLog({ x: 2, y: 1.5, step: 2, through: [] }, [], nameOf), '💥 たまどうしが ぶつかって きえた！');
+  assert.equal(Stage.clashLog({ x: 2, y: 2, step: 1 }, [], nameOf), '💥 たまどうしが ぶつかって きえた！'); // through の ない 古い形
+});
+
+test('clashLog: うつ meets つらぬく head-on: the つらぬく bursts and the うつ flies on', () => {
+  // パパ (2,0) が した へ うつ、ママ (2,3) が うえ へ つらぬく。2ステップ目に すれ違う（まん中 2,1.5）
+  const trails = [
+    trail('p1_t0', 'p1', xy([2, 3], [2, 2], [2, 1.5]), 'clash', { pierce: true }),
+    trail('p0_t0', 'p0', xy([2, 0], [2, 1], [2, 2], [2, 3]), 'hit'),
+  ];
+  assert.equal(Stage.clashLog({ x: 2, y: 1.5, step: 2, through: ['p0_t0'] }, trails, nameOf),
+    '💥 ママ の つらぬくが くだけた！ パパ の たまは そのまま とぶ！');
+});
+
+test('clashLog: names the つらぬく that burst at that crash, not another one', () => {
+  // たろう の つらぬく は おなじ (1,1) でも 2ステップ目に くだけた。1ステップ目に くだけたのは ママ の つらぬく
+  const trails = [
+    trail('p2_t0', 'p2', xy([1, 3], [1, 2], [1, 1]), 'clash', { pierce: true }),
+    trail('p1_t0', 'p1', xy([1, 0], [1, 1]), 'clash', { pierce: true }),
+    trail('p0_t0', 'p0', xy([0, 1], [1, 1], [2, 1]), 'hit'),
+  ];
+  assert.equal(Stage.clashLog({ x: 1, y: 1, step: 1, through: ['p0_t0'] }, trails, nameOf),
+    '💥 ママ の つらぬくが くだけた！ パパ の たまは そのまま とぶ！');
+  // 線が 見つからなくても こわれない
+  assert.equal(Stage.clashLog({ x: 1, y: 1, step: 1, through: ['nope'] }, [], nameOf), '💥 つらぬくが くだけた！ うつの たまは そのまま とぶ！');
+});
+
+test('resultLines: hits and crashes in the order they happened (the crash before the hit it let through)', () => {
+  const trails = [
+    trail('p1_t0', 'p1', xy([2, 3], [2, 2], [2, 1.5]), 'clash', { pierce: true }),
+    trail('p0_t0', 'p0', xy([2, 0], [2, 1], [2, 2], [2, 3]), 'hit'),
+  ];
+  const result = {
+    hits: [
+      { kind: 'hit', shooterId: 'p0', targetId: 'p1', byReflection: false, points: 1, bounty: 0, refund: 1, step: 3, bulletId: 'p0_t0' },
+      { kind: 'blocked', shooterId: 'p2', targetId: 'p0', points: 0, gain: 0, step: 1, bulletId: 'p2_t0' },
+    ],
+    clashes: [{ x: 2, y: 1.5, step: 2, through: ['p0_t0'] }],
+    bulletTrails: trails,
+  };
+  assert.deepEqual(Stage.resultLines(result, nameOf), [
+    { type: 'block', text: '🛡️ パパ が たろう の たまを ふせいだ！' },
+    { type: 'system', text: '💥 ママ の つらぬくが くだけた！ パパ の たまは そのまま とぶ！' },
+    { type: 'hit', text: '💥 パパ の たまが ママ に あたった！ ⭐+1 たま+1' },
+  ]);
+  // 同じ ステップの 当たりは エンジンの 順のまま。ぶつかりは その ステップの 当たりより 先
+  const same = Stage.resultLines({
+    hits: [
+      { kind: 'hit', shooterId: 'p1', targetId: 'p2', points: 1, bounty: 0, step: 2 },
+      { kind: 'hit', shooterId: 'p0', targetId: 'p2', points: 1, bounty: 0, step: 2 },
+    ],
+    clashes: [{ x: 0, y: 0, step: 2, through: [] }],
+  }, nameOf);
+  assert.deepEqual(same.map((l) => l.text), [
+    '💥 たまどうしが ぶつかって きえた！',
+    '💥 ママ の たまが たろう に あたった！ ⭐+1',
+    '💥 パパ の たまが たろう に あたった！ ⭐+1',
+  ]);
+  assert.deepEqual(Stage.resultLines({ hits: [], clashes: [] }, nameOf), []);
+});
+
+test('spentAmmo: the ammo left once the chosen actions are paid (shown at the reveal)', () => {
+  const { ACTION_COSTS } = require('../js/engine.js');
+  const before = new Map([['p0', 1], ['p1', 3], ['p2', 2], ['p3', 0], ['p4', 2], ['p5', 1]]);
+  const actions = new Map([
+    ['p0', { type: 'shoot', direction: 'up' }], ['p1', { type: 'pierce', direction: 'left' }], ['p2', { type: 'reflect' }],
+    ['p3', { type: 'charge' }], ['p4', { type: 'guard' }], ['p5', { type: 'star' }],
+  ]);
+  assert.deepEqual([...Stage.spentAmmo(before, actions, ACTION_COSTS)], [['p0', 0], ['p1', 1], ['p2', 0], ['p3', 0], ['p4', 2], ['p5', 0]]);
+});
+
+test('shootNote: the うつ button says its cost and that a hit gives it back', () => {
+  const { ACTION_COSTS, SHOT_HIT_AMMO } = require('../js/engine.js');
+  assert.equal(Stage.shootNote(ACTION_COSTS.shoot, SHOT_HIT_AMMO), 'たま 1こ あてたら もどる');
+  assert.equal(Stage.shootNote(1, 1), 'たま 1こ あてたら もどる');
+  assert.equal(Stage.shootNote(2, 1), 'たま 2こ あてたら たま+1');
+  assert.equal(Stage.shootNote(1, 0), 'たま 1こ');
+});
+
+test('powerUps: in the spurt a うつ hit is ⭐ and the ammo back, only うつ says so', () => {
+  assert.deepEqual(Stage.powerUps(BONUS, 1).map((p) => [p.type, p.note]), [
+    ['charge', 'たま +2'],
+    ['shoot', 'あてたら ⭐3 たま+1'],
+    ['pierce', 'あてたら ⭐3'],
+    ['guard', 'ふせいだら たま+1'],
+    ['reflect', 'あてたら ⭐3'],
+  ]);
+  assert.equal(Stage.powerUps({ chargeGain: 2, hitPoints: 4, guardAmmo: 1 }, 2)[1].note, 'あてたら ⭐4 たま+2');
+  const { SPURT_BONUS, SHOT_HIT_AMMO } = require('../js/engine.js');
+  assert.equal(Stage.powerUps(SPURT_BONUS, SHOT_HIT_AMMO)[1].note, `あてたら ⭐${SPURT_BONUS.hitPoints} たま+${SHOT_HIT_AMMO}`);
+  // スパートの コールの カードも おなじ
+  assert.deepEqual(Stage.callFor(6, 8, 2, BONUS, 1).powers, Stage.powerUps(BONUS, 1));
+});
+
+test('rules: うつ gives the ammo back on a hit, and つらぬく alone bursts against うつ', () => {
+  const html = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'index.html'), 'utf8');
+  const lines = html.split('\n');
+  const shoot = lines.find((l) => l.includes('<li>🔫 うつ'));
+  assert.ok(shoot && shoot.includes('あてたら') && shoot.includes('もどる'), shoot);
+  const clash = lines.find((l) => l.includes('ぶつかる') && l.includes('つらぬく'));
+  assert.ok(clash && clash.includes('つらぬく だけ くだけて') && clash.includes('そのまま とぶ'), clash);
+  // ボタンの はじめの 書き方も（試合が はじまると ACTION_NOTES で 書きなおす）
+  assert.ok(html.includes('<span class="action-note">たま 1こ あてたら もどる</span>'));
+  assert.ok(!html.includes('たまボックス') && !html.includes('📦'));
 });
 
 test('starLog: trading ammo for ⭐ on a calm turn', () => {

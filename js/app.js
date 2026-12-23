@@ -6,8 +6,11 @@ const MIN_PLAYERS = 2;
 const MAX_PLAYERS = 6;
 const COVER_GUARD_MS = 400; // 目隠し画面・ボーナス発表のボタンは表示直後のこの時間は反応しない（2度押し対策）
 const ACTION_LABELS = { charge: 'ためる', shoot: 'うつ', pierce: 'つらぬく', guard: 'まもる', reflect: 'はねかえす', star: 'ほしに かえる' };
-// まもるは のこりの数を書く（選ぶときは その人の数。Stage.guardNote）。⭐ に かえるは そのターンの 倍率（Stage.starNote）
-const ACTION_NOTES = { charge: 'たま +1', shoot: 'たま 1こ', pierce: 'たま 2こ', guard: Stage.guardLeftText(MAX_GUARD_STREAK), reflect: 'たま 2こ', star: Stage.starNote(1) };
+// まもるは のこりの数を書く（選ぶときは その人の数。Stage.guardNote）。⭐ に かえるは そのターンの 倍率（Stage.starNote）。
+// うつは 当てたら たまが もどる（2026-12-24。Stage.shootNote）
+const ACTION_NOTES = { charge: 'たま +1', shoot: Stage.shootNote(ACTION_COSTS.shoot, SHOT_HIT_AMMO), pierce: 'たま 2こ', guard: Stage.guardLeftText(MAX_GUARD_STREAK), reflect: 'たま 2こ', star: Stage.starNote(1) };
+// ラストスパートの わざ パワーアップ（ボタン・カード・あそびかた・ログ。うつは 当てたら ⭐ と たま+1）
+const spurtPowers = () => Stage.powerUps(SPURT_BONUS, SHOT_HIT_AMMO);
 const REASON_NOTES = { ammo: 'たまが たりない', tired: 'つづけて 2かいまで' };
 // だれとも ならんでいない ターン（みんなの前で えらぶ）に 出す ボタン。ほかの ターンは ⭐ 以外の 5つ
 const CALM_ACTIONS = ['charge', 'star'];
@@ -178,11 +181,16 @@ class GameApp {
   }
 
   // ==================== ギミック（設定で オン・オフ） ====================
-  // 前に えらんだ オン・オフ。localStorage が使えない・こわれているときは ぜんぶ オフ
+  // 前に えらんだ オン・オフ。localStorage が使えない・こわれているときは ぜんぶ オフ。
+  // もう ない ギミック（2026-12-24 に なくした たまボックス など）の 書きこみは、読んだら けしておく
   loadGimmicks() {
     let raw = null;
     try { raw = localStorage.getItem(GIMMICK_STORE); } catch (e) { raw = null; }
-    return Stage.parseGimmicks(raw, GIMMICKS);
+    const on = Stage.parseGimmicks(raw, GIMMICKS);
+    if (raw !== null && raw !== JSON.stringify(on)) {
+      try { localStorage.setItem(GIMMICK_STORE, JSON.stringify(on)); } catch (e) { /* おぼえられなくても あそべる */ }
+    }
+    return on;
   }
 
   saveGimmicks() {
@@ -222,7 +230,7 @@ class GameApp {
 
   // あそびかた の ラストスパートの わざ パワーアップ（ボタン・カードと 同じ 書き方。SPURT_BONUS から作る）
   buildPowerRules() {
-    document.getElementById('rules-power').replaceChildren(...Stage.powerUps(SPURT_BONUS).map((u) => el('li', '', `${u.icon} ${u.name}：${u.note}`)));
+    document.getElementById('rules-power').replaceChildren(...spurtPowers().map((u) => el('li', '', `${u.icon} ${u.name}：${u.note}`)));
   }
 
   // ヘッダーの ギミックの チップ（絵だけ。名前は title と 読み上げ）。ギミックのない試合では 何も出さない。
@@ -302,7 +310,7 @@ class GameApp {
     this.showHeat(g.currentTurn);
     this.log(`--- ターン ${n} ---`, 'system');
     // ターンのはじめのコール（1ターン目は「よーい… スタート！」、ラストスパート（わざ パワーアップつき）、さいごのターン）
-    const call = Stage.callFor(g.currentTurn, g.maxTurns, LAST_SPURT_TURNS, SPURT_BONUS);
+    const call = Stage.callFor(g.currentTurn, g.maxTurns, LAST_SPURT_TURNS, SPURT_BONUS, SHOT_HIT_AMMO);
     if (call.kind === 'spurt') {
       this.log(`${call.text} ${call.sub}`, 'system');
       this.log(`🔥 わざ パワーアップ！ ${call.powers.map((u) => `${u.name} ${u.note}`).join('・')}`, 'system');
@@ -397,8 +405,11 @@ class GameApp {
       await this.stage.sene();
       if (!alive()) return;
     }
+    const before = new Map([...g.players].map(([id, p]) => [id, p.ammo]));
     const result = g.resolveTurn(actions);
     for (const [id, a] of result.actions) this.log(`${g.players.get(id).name}: ${this.actionName(a)}`, 'move');
+    // 公開で つかった たまを 一覧に。うつで 当てて もどる たま・ためた たま・⭐ は 解決の 演出の あとで 出す（1 → 0 → 1）
+    this.showListAmmo(Stage.spentAmmo(before, result.actions, ACTION_COSTS));
     await this.renderer.showReveal(result.actions);
     await this.renderer.playResolution(result);
     this.logResult(result);
@@ -501,7 +512,7 @@ class GameApp {
     const allowed = new Set(calm ? CALM_ACTIONS : Object.keys(ACTION_LABELS).filter((t) => t !== 'star'));
     // ラストスパートは 使える わざが パワーアップ（🔥 と つよくなったことを書く）。使えないわざは 理由のまま
     const spurt = g.isLastSpurt();
-    const boosted = new Map(Stage.powerUps(SPURT_BONUS).map((u) => [u.type, u.note]));
+    const boosted = new Map(spurtPowers().map((u) => [u.type, u.note]));
     document.querySelectorAll('.action-btn').forEach((btn) => {
       const type = btn.dataset.action;
       // この ばめんで 出さない ボタン（CSS で かくす）は 押せなく するだけ（書き方は そのまま）
@@ -705,7 +716,7 @@ class GameApp {
   }
 
   // 左の一覧（名前・順位・⭐・たま・のこりの まもる・CPU の「きめた！」）。
-  // たまボックスの たまは、盤で ひろう演出が おわってから 呼んで ふやす（playTurn）
+  // ターンの けっかは 解決の演出が おわってから 呼んで 出す（playTurn）
   updatePlayerInfo() {
     const panel = document.getElementById('players-info');
     panel.replaceChildren();
@@ -754,6 +765,14 @@ class GameApp {
     this.shownRanks = ranks;
   }
 
+  // 一覧の たまだけを かきかえる（ammo: id → 数。公開で つかった たま。ほかは updatePlayerInfo のまま）
+  showListAmmo(ammo) {
+    for (const [id, n] of ammo) {
+      const v = document.querySelector(`#players-info .player-info-item[data-id="${id}"] .stat-line.ammo .stat-value`);
+      if (v) v.textContent = ammoText(n);
+    }
+  }
+
   actionName(action) {
     let name = ACTION_LABELS[action.type] || action.type;
     if (action.direction) name += `（${DIR_LABELS[action.direction]}）`;
@@ -762,9 +781,9 @@ class GameApp {
 
   logResult(result) {
     const name = (id) => this.game.players.get(id).name;
-    // 当たり（つらぬく・まもりを わった・1いボーナス・ラストスパートの まもるで ふえた たま も）
-    for (const h of result.hits) for (const line of Stage.hitLogs(h, name)) this.log(line.text, line.type);
-    for (let i = 0; i < result.clashes.length; i++) this.log('💥 たまどうしが ぶつかって きえた！', 'system');
+    // 当たりと 弾どうしの ぶつかりを おきた順に（つらぬく・まもりを わった・1いボーナス・ふせいで ふえた たま・
+    // うつで 当てて もどった たま・つらぬく だけ くだけて うつが とんでいった も）
+    for (const line of Stage.resultLines(result, name)) this.log(line.text, line.type);
     // だれとも ならんでいない人が たまを ⭐ に かえた
     for (const st of result.stars || []) this.log(Stage.starLog(name(st.id), st), 'charge');
     // ラストスパートの ためるは たま +2（3こまでなので、+1 しか ふえなかった人は書かない）

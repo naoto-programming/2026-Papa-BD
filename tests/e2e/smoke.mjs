@@ -215,9 +215,10 @@ const scenarios = {
     console.log(`  (${Math.round(ms / 1000)} 秒で終了、ボーナス: ${bonusTitle || 'なし'})`);
   },
 
+  // 6人で 6ターン（ふつう 約60秒。さいごの ターンは スローモーションで ながいので、ほかの しごとで おそいときの ために よゆうを とる）
   async oneHumanFiveCpu(page) {
     await setup(page, { names: ['', '', '', '', '', ''], types: ['human', 'cpu', 'cpu', 'cpu', 'cpu', 'cpu'], mapSize: 9, maxTurns: 6 });
-    await playUntilResult(page, { maxMs: 150000 });
+    await playUntilResult(page, { maxMs: 240000 });
     assert(await page.locator('.result-row').count() === 6, '結果の行数が 6 ではない');
   },
 
@@ -751,7 +752,7 @@ const scenarios = {
       const b = s.btns;
       assert(s.ammo === '●○○', `テストの前提が崩れた: たまが 1こ ではない (${s.ammo})`);
       assert(Object.values(b).every((x) => !x.powered), `スパートの前なのに 🔥 がついている (ターン ${s.turn})`);
-      assert(b.charge.note === 'たま +1' && b.shoot.note === 'たま 1こ', `スパートの前の書き方がちがう: ${b.charge.note} / ${b.shoot.note}`);
+      assert(b.charge.note === 'たま +1' && b.shoot.note === 'たま 1こ あてたら もどる', `スパートの前の書き方がちがう: ${b.charge.note} / ${b.shoot.note}`);
       assert(!b.reflect.enabled && b.reflect.note === 'たまが たりない', `スパートの前に たま 1こで はねかえす が使える (${b.reflect.note})`);
       assert(!b.pierce.enabled && b.pierce.note === 'たまが たりない', `スパートの前に たま 1こで つらぬく が使える (${b.pierce.note})`);
       assert(!b.star.enabled, 'ならんでいるのに ⭐ に かえる が押せる');
@@ -759,7 +760,7 @@ const scenarios = {
     for (const s of seen.spurt) {
       const b = s.btns;
       assert(s.ammo === '●○○', `テストの前提が崩れた: たまが 1こ ではない (${s.ammo})`);
-      const want = { charge: 'たま +2', shoot: 'あてたら ⭐3', guard: 'ふせいだら たま+1' };
+      const want = { charge: 'たま +2', shoot: 'あてたら ⭐3 たま+1', guard: 'ふせいだら たま+1' };
       for (const [action, note] of Object.entries(want)) {
         assert(b[action].powered && b[action].enabled && b[action].note === note, `スパートの ${action} が パワーアップしていない: ${JSON.stringify(b[action])}`);
       }
@@ -773,7 +774,7 @@ const scenarios = {
   },
 
   // たまが 2こ のときは ためても +1 しか ふえない（上限 3）。スパートでも 「たま +2」🔥 と うそを 書かない。
-  // ほかの わざは ちゃんと パワーアップしたまま（うつ・つらぬく・はねかえす は あてたら ⭐3、まもるは ふせいだら たま+1）
+  // ほかの わざは ちゃんと パワーアップしたまま（うつ・つらぬく・はねかえす は あてたら ⭐3（うつは たま+1 も）、まもるは ふせいだら たま+1）
   async spurtChargeAtTwoAmmo(page) {
     await ammoOneEachTurn(page, 2);
     await setup(page, { names: ['あか', 'あお'], mapSize: 5, maxTurns: 6 });
@@ -798,7 +799,8 @@ const scenarios = {
       assert(s.ammo === '●●○', `テストの前提が崩れた: たまが 2こ ではない (${s.ammo})`);
       assert(b.charge.enabled && !b.charge.powered && b.charge.note === 'たま +1', `たま 2こ なのに ためるが「+2」と書いている: ${JSON.stringify(b.charge)}`);
       for (const action of ['shoot', 'pierce', 'reflect']) {
-        assert(b[action].enabled && b[action].powered && b[action].note === 'あてたら ⭐3', `${action} が パワーアップしていない: ${JSON.stringify(b[action])}`);
+        const note = action === 'shoot' ? 'あてたら ⭐3 たま+1' : 'あてたら ⭐3';
+        assert(b[action].enabled && b[action].powered && b[action].note === note, `${action} が パワーアップしていない: ${JSON.stringify(b[action])}`);
       }
       assert(b.guard.powered && b.guard.note === 'ふせいだら たま+1', `まもる が パワーアップしていない: ${JSON.stringify(b.guard)}`);
     }
@@ -896,7 +898,7 @@ const scenarios = {
     if (process.env.SCRATCH) await page.screenshot({ path: `${process.env.SCRATCH}/power-card-phone.png` });
     assert(card, 'カードが すぐに消えた');
     assert(card.head.includes('わざ パワーアップ'), `カードの見出しがちがう: ${card.head}`);
-    assert(JSON.stringify(card.notes) === JSON.stringify(['たま +2', 'あてたら ⭐3', 'あてたら ⭐3', 'ふせいだら たま+1', 'あてたら ⭐3']), `カードの わざがちがう: ${card.notes.join(' / ')}`);
+    assert(JSON.stringify(card.notes) === JSON.stringify(['たま +2', 'あてたら ⭐3 たま+1', 'あてたら ⭐3', 'ふせいだら たま+1', 'あてたら ⭐3']), `カードの わざがちがう: ${card.notes.join(' / ')}`);
     assert(card.names.join(',') === 'ためる,うつ,つらぬく,まもる,はねかえす', `カードの わざの ならびが ちがう: ${card.names.join(',')}`);
     assert(card.tilesInside, 'カードの わざが カードから はみ出している');
     assert(card.wordsWhole, `カードの ことばが とちゅうで おれている: ${card.broken.join(' / ')}`);
@@ -910,7 +912,7 @@ const scenarios = {
     const hold = await page.evaluate(() => Stage.TIMES.spurt.hold);
     assert(power.t - spurt.t >= hold - 50 && power.t - spurt.t <= hold + 400, `カードが ラストスパートの帯のあとに出ていない (${Math.round(power.t - spurt.t)}ms)`);
     const text = await logText(page);
-    assert(text.includes('わざ パワーアップ！') && text.includes('つらぬく あてたら ⭐3') && text.includes('まもる ふせいだら たま+1'), 'ログに パワーアップが書かれていない');
+    assert(text.includes('わざ パワーアップ！') && text.includes('うつ あてたら ⭐3 たま+1') && text.includes('つらぬく あてたら ⭐3') && text.includes('まもる ふせいだら たま+1'), 'ログに パワーアップが書かれていない');
     assert(!text.includes('2ばい'), 'ログに ⭐2ばい が のこっている');
   },
 
@@ -1255,13 +1257,11 @@ const scenarios = {
     await page.addInitScript(() => {
       window.__gimmickCalls = [];
       document.addEventListener('DOMContentLoaded', () => {
-        for (const m of ['playHappening', 'playBoxPickups']) {
-          const orig = GameRenderer.prototype[m];
-          GameRenderer.prototype[m] = function (x, ...rest) {
-            if (m === 'playHappening' || (x && x.length)) window.__gimmickCalls.push(m);
-            return orig.call(this, x, ...rest);
-          };
-        }
+        const orig = GameRenderer.prototype.playHappening;
+        GameRenderer.prototype.playHappening = function (...args) {
+          window.__gimmickCalls.push('playHappening');
+          return orig.apply(this, args);
+        };
       });
     });
     await setup(page, { names: ['', ''], types: ['human', 'cpu'], maxTurns: 6 });
@@ -1369,7 +1369,7 @@ const scenarios = {
           const btn = document.querySelector('.action-btn[data-action=guard]');
           const note = btn.querySelector('.action-note');
           // まず パワーアップの書き方だけ（前からの ラストスパートの形）。そこに のこりの数を足しても 盤の大きさが かわらないか
-          const { text } = Stage.guardNote(2, Stage.powerUps(SPURT_BONUS).find((u) => u.type === 'guard').note);
+          const { text } = Stage.guardNote(2, Stage.powerUps(SPURT_BONUS, SHOT_HIT_AMMO).find((u) => u.type === 'guard').note);
           note.textContent = text;
           btn.classList.add('powered');
           await frame();
@@ -1681,7 +1681,7 @@ const scenarios = {
       if (process.env.SCRATCH) await page.screenshot({ path: `${process.env.SCRATCH}/buttons-${size}.png` });
       // ラストスパートの 書き方（ぜんぶ パワーアップ、まもるは すみの 札つき）にしても はみ出さず、おれない
       await page.evaluate(() => {
-        for (const u of Stage.powerUps(SPURT_BONUS)) {
+        for (const u of Stage.powerUps(SPURT_BONUS, SHOT_HIT_AMMO)) {
           const b = document.querySelector(`.action-btn[data-action=${u.type}]`);
           b.classList.add('powered');
           const note = b.querySelector('.action-note');
@@ -1722,6 +1722,143 @@ const scenarios = {
       assert(calm.minW >= w * 0.4 && calm.fits && calm.wordsWhole, `${size}: 2たくの ボタンが 小さいか はみ出す (${Math.round(calm.minW)}px)`);
       assert(calm.after >= calm.before - 1, `${size}: 2たくで 盤が 小さくなる (${Math.round(calm.before)} → ${Math.round(calm.after)}px)`);
     }
+  },
+
+  // ==================== つらぬくが くだける・うつで たま+1・たまボックスなし（2026-12-24） ====================
+
+  // あか の うつ と CPU の つらぬく が まっすぐ ぶつかると、つらぬく だけ くだけて、うつ は そのまま あお に あたる。
+  // ログは くだけた → あたった（たま+1）の 順。⭐ は あか だけ ふえる
+  async pierceBurstsOnShot(page) {
+    await ammoOneEachTurn(page, 1);
+    await forceCpu(page, { type: 'pierce', ammo: 2 });
+    await setup(page, { names: ['あか', 'あお'], types: ['human', 'cpu'], mapSize: 5, maxTurns: 6 });
+    let shotTurn = 0;
+    let before = null;
+    const start = Date.now();
+    while (Date.now() - start < 150000) {
+      if (shotTurn && await turnLogged(page, shotTurn)) break;
+      if (await page.locator('#result-overlay').isVisible()) throw new Error('うつ を ためせないまま おわった');
+      if (await coverVisible(page)) { await tapCover(page); continue; }
+      if (await calmShown(page)) { await passCalm(page); continue; }
+      if (await enabledActions(page).count() > 0) {
+        if (shotTurn) { await page.locator('.action-btn[data-action=charge]').click({ timeout: 1500 }).catch(() => {}); continue; }
+        before = await listScores(page);
+        await page.locator('.action-btn[data-action=shoot]').click({ timeout: 1500 }); // あいては 1人なので 押すだけ
+        shotTurn = await turnNow(page);
+        await sleep(150);
+        continue;
+      }
+      await sleep(100);
+    }
+    assert(shotTurn && await turnLogged(page, shotTurn), `うった ターン（${shotTurn}）の けっかが 出ない`);
+    const after = await listScores(page);
+    const lines = (await logLines(page)).filter((l) => l.startsWith(`[T${shotTurn}] `)).map((l) => l.replace(/^\[T\d+\] /, ''));
+    const burst = lines.indexOf('💥 あお の つらぬくが くだけた！ あか の たまは そのまま とぶ！');
+    const hit = lines.findIndex((l) => /^💥 あか の たまが あお に あたった！ ⭐\+\d+ たま\+1$/.test(l));
+    assert(lines.some((l) => l.startsWith('あか: うつ（')) && lines.some((l) => l.startsWith('あお: つらぬく（')), `公開の 行動が ちがう: ${lines.join(' / ')}`);
+    assert(burst >= 0, `つらぬく が くだけた ログがない: ${lines.join(' / ')}`);
+    assert(hit > burst, `うつ が あたった ログが（くだけた あとに）ない: ${lines.join(' / ')}`);
+    assert(!lines.some((l) => l.includes('ぶつかって きえた') || l.includes('あお の つらぬく たまが')), `つらぬく が のこっている: ${lines.join(' / ')}`);
+    // ⭐ は うつ の 人だけ（1いボーナスの 行が あれば その ぶんも）
+    const plus = lines.filter((l) => l.startsWith('💥 あか の たまが') || l.startsWith('👑 あか は'))
+      .reduce((n, l) => n + Number((l.match(/⭐\+(\d+)/) || [0, 0])[1]), 0);
+    assert(after.p0 === before.p0 + plus && after.p1 === before.p1, `⭐ が ちがう: あか ${before.p0} → ${after.p0}（+${plus}）・あお ${before.p1} → ${after.p1}`);
+    if (process.env.SCRATCH) await page.screenshot({ path: `${process.env.SCRATCH}/pierce-burst.png` });
+    console.log(`  (${shotTurn}ターン目: ${lines.slice(-3).join(' / ')})`);
+  },
+
+  // うつで 当てたら たまが もどる：一覧の あか の たまが ●○○（えらぶとき）→ ○○○（公開で うった）→ ●○○（当たって もどった）。
+  // もどるのは 当たった ターンの けっか（つぎの ターンの はじめの たまの 書きかえ ではない）
+  async shotHitRefundsAmmo(page) {
+    await ammoOneEachTurn(page, 1);
+    await forceCpu(page, { type: 'charge' }); // あお は まもらない・はねかえさない・うたない
+    await page.addInitScript(() => {
+      window.__ammoSeen = [];
+      document.addEventListener('DOMContentLoaded', () => {
+        const rec = () => {
+          const v = document.querySelector('#players-info .player-info-item[data-id="p0"] .stat-line.ammo .stat-value');
+          const logs = [...document.querySelectorAll('#log-panel .log-entry')].map((e) => e.textContent);
+          const now = { ammo: v ? v.textContent : '', refunds: logs.filter((l) => /あか の たまが あお に あたった！ .*たま\+1$/.test(l)).length,
+            turns: logs.filter((l) => l.includes('--- ターン')).length };
+          const last = window.__ammoSeen[window.__ammoSeen.length - 1];
+          if (!last || last.ammo !== now.ammo || last.refunds !== now.refunds || last.turns !== now.turns) window.__ammoSeen.push(now);
+        };
+        const mo = new MutationObserver(rec);
+        mo.observe(document.getElementById('players-info'), { childList: true, subtree: true, characterData: true });
+        mo.observe(document.getElementById('log-panel'), { childList: true });
+      });
+    });
+    await setup(page, { names: ['あか', 'あお'], types: ['human', 'cpu'], mapSize: 5, maxTurns: 6 });
+    const refunded = () => page.evaluate(() => window.__ammoSeen.some((e) => e.refunds > 0));
+    const start = Date.now();
+    while (Date.now() - start < 150000 && !(await refunded())) {
+      if (await page.locator('#result-overlay').isVisible()) throw new Error('うつ が あたらないまま おわった');
+      if (await coverVisible(page)) { await tapCover(page); continue; }
+      if (await calmShown(page)) { await passCalm(page); continue; }
+      if (await enabledActions(page).count() > 0) {
+        await page.locator('.action-btn[data-action=shoot]').click({ timeout: 1500 }).catch(() => {});
+        await sleep(150);
+        continue;
+      }
+      await sleep(100);
+    }
+    const seen = await page.evaluate(() => window.__ammoSeen);
+    const i = seen.findIndex((e) => e.refunds > 0);
+    assert(i > 0, `うつが あたって たま+1 の ログが 出ない: ${(await logLines(page)).slice(-6).join(' / ')}`);
+    const turn = seen[i].turns;
+    const same = seen.slice(0, i).filter((e) => e.turns === turn).map((e) => e.ammo);
+    const shot = same.lastIndexOf('○○○');
+    assert(shot > 0 && same.slice(0, shot).includes('●○○'), `公開で たまが へらない（${turn}ターン目: ${same.join(' → ')}）`);
+    assert(seen[i].ammo === '●○○', `あたっても たまが もどらない（${[...same, seen[i].ammo].join(' → ')}）`);
+    const line = (await logLines(page)).find((l) => /あか の たまが あお に あたった！ .*たま\+1$/.test(l));
+    assert(/^\[T\d+\] 💥 あか の たまが あお に あたった！ ⭐\+\d+ たま\+1$/.test(line), `ログが ちがう: ${line}`);
+    console.log(`  (${turn}ターン目: ${[...same, seen[i].ammo].join(' → ')}・${line})`);
+  },
+
+  // たまボックスは なくなった：開始画面に ボタンも せつめいも ない。まえに オンで 保存した 設定は 読みこむと きえる
+  // （でか⭐ と いっしょに オンだったら でか⭐ だけ のこり、試合も ふつうに すすむ）
+  async ammoBoxSettingIgnored(page) {
+    page.on('dialog', (d) => d.accept().catch(() => {}));
+    await page.goto(BASE);
+    await page.waitForSelector('.gimmick-toggle');
+    const seed = async (v) => {
+      await page.evaluate((x) => localStorage.setItem('gridBattle.gimmicks', x), v);
+      await page.reload();
+      await page.waitForSelector('.gimmick-toggle');
+    };
+    const look = () => page.evaluate(() => {
+      const tg = [...document.querySelectorAll('.gimmick-toggle')];
+      return { keys: tg.map((e) => e.dataset.key), on: tg.filter((e) => e.getAttribute('aria-pressed') === 'true').map((e) => e.dataset.key),
+        text: document.getElementById('setup-overlay').textContent, saved: localStorage.getItem('gridBattle.gimmicks'),
+        engine: GIMMICKS.map((g) => g.key), rules: document.querySelectorAll('#rules-gimmicks li').length };
+    });
+    await seed(JSON.stringify({ ammoBox: true }));
+    let v = await look();
+    assert(v.engine.join(',') === 'bigStar,happening' && v.keys.join(',') === v.engine.join(','), `ギミックの ボタンが ちがう: ${v.keys.join(',')}`);
+    assert(v.on.length === 0, `たまボックスだけ オンだったのに オンの ボタンがある: ${v.on.join(',')}`);
+    assert(v.rules === v.engine.length, `あそびかた の ギミックの 行が ちがう (${v.rules})`);
+    assert(!v.text.includes('たまボックス') && !v.text.includes('📦'), '開始画面に たまボックスが のこっている');
+    assert(v.saved && !v.saved.includes('ammoBox'), `まえの たまボックスの 設定が のこっている: ${v.saved}`);
+    await seed(JSON.stringify({ ammoBox: true, bigStar: true }));
+    v = await look();
+    assert(v.on.join(',') === 'bigStar', `でか⭐ だけ オンに ならない: ${v.on.join(',')}`);
+    assert(!v.saved.includes('ammoBox') && JSON.parse(v.saved).bigStar === true, `設定の のこりかたが ちがう: ${v.saved}`);
+    // setup() は ギミックに さわらない（おぼえているまま）。試合の チップと ログは でか⭐ だけ
+    await setup(page, { names: ['あか', 'あお'], types: ['human', 'cpu'], mapSize: 5, maxTurns: 6 });
+    await page.waitForSelector('#gimmick-chips .gimmick-chip', { timeout: 5000 });
+    const chips = await page.locator('#gimmick-chips .gimmick-chip').evaluateAll((els) => els.map((e) => e.dataset.key));
+    assert(chips.join(',') === 'bigStar', `試合の チップが ちがう: ${chips.join(',')}`);
+    const start = Date.now();
+    while (Date.now() - start < 90000 && !(await logText(page)).includes('--- ターン 3 ---')) {
+      if (await coverVisible(page)) { await tapCover(page); continue; }
+      if (await calmShown(page)) { await passCalm(page); continue; }
+      if (await enabledActions(page).count() > 0) { await page.locator('.action-btn[data-action=charge]').click({ timeout: 1000 }).catch(() => {}); continue; }
+      await sleep(100);
+    }
+    const text = await logText(page);
+    assert(text.includes('--- ターン 3 ---'), '3ターン目まで すすまない');
+    assert(text.split('\n')[0].endsWith('🎛️ ギミック： 🌟 でか⭐'), `ログの1行目が ちがう: ${text.split('\n')[0]}`);
+    assert(!text.includes('たまボックス') && !text.includes('📦'), 'ログに たまボックスが 出た');
   },
 };
 
@@ -1810,6 +1947,38 @@ async function ammoOneEachTurn(page, ammo = 1) {
   }, ammo);
 }
 const setHumanAmmo = (page, n) => page.evaluate((x) => { window.__humanAmmo = x; }, n);
+
+// だれかと ならんだ CPU の 行動を type に きめる（page.goto より前に呼ぶ）。うつ・つらぬく は いちばん はじめの 向きの 相手を ねらう。
+// ammo を わたすと 毎ターンの はじめ（移動の前）に CPU の たまを その数にする。だれとも ならんでいない CPU は じぶんで えらぶ
+async function forceCpu(page, { type, ammo = null }) {
+  await page.addInitScript(({ type, ammo }) => {
+    document.addEventListener('DOMContentLoaded', () => {
+      const moves = GameManager.prototype.applyMoves;
+      GameManager.prototype.applyMoves = function (...args) {
+        if (ammo !== null) for (const p of this.players.values()) if (p.isCPU) p.ammo = ammo;
+        return moves.apply(this, args);
+      };
+      const decide = GameManager.prototype.decideCPUActions;
+      GameManager.prototype.decideCPUActions = function (...args) {
+        const out = decide.apply(this, args);
+        for (const id of out.keys()) {
+          const foes = this.getAlignedOpponents(id);
+          if (foes.length) out.set(id, type === 'shoot' || type === 'pierce' ? { type, direction: foes[0].dir } : { type });
+        }
+        return out;
+      };
+    });
+  }, { type, ammo });
+}
+// 一覧の ⭐（id → 数）
+const listScores = (page) => page.evaluate(() => Object.fromEntries([...document.querySelectorAll('#players-info .player-info-item')]
+  .map((it) => [it.dataset.id, Number(it.querySelector('.stat-line.score .stat-value').textContent)])));
+// turn ターン目の けっか（当たり・ぶつかり）が ログに 出たか、その ターンが おわったか
+const turnLogged = async (page, turn) => {
+  const lines = (await logLines(page)).filter((l) => l.startsWith(`[T${turn}] `));
+  return lines.some((l) => /あたった|ぶつかって|くだけた|ふせいだ|はねかえした|つらぬいた/.test(l))
+    || (await logText(page)).includes(`--- ターン ${turn + 1} ---`) || await page.locator('#result-overlay').isVisible();
+};
 const turnNow = async (page) => Number(((await page.locator('#turn-info').innerText()).match(/ターン (\d+)/) || [0, 0])[1]);
 const logLines = async (page) => (await logText(page)).split('\n');
 
