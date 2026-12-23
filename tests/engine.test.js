@@ -963,3 +963,31 @@ test('ハプニング: what each one does', () => {
   assert.equal(d.points, 2);
   assert.deepEqual([...g.players.values()].map(p => p.score), [5, 3, 3, 3]);
 });
+
+// レビューで見つかったこと：ほしの あめ で ⭐ が多いときに でか⭐ を拾うと、補充が 0こ なので でか⭐ が出なかった
+test('でか⭐ comes back even when ほしの あめ left extra stars on the board', () => {
+  const g = makeGame([{ pos: { x: 0, y: 0 } }, { pos: { x: 4, y: 4 } }], 5);
+  g.gimmicks.bigStar = true;
+  g.seed = 'rainbig';
+  g.stars = [{ x: 1, y: 0, big: true }, { x: 3, y: 0 }, { x: 0, y: 2 }, { x: 2, y: 2 }, { x: 4, y: 2 }, { x: 1, y: 3 }, { x: 3, y: 3 }, { x: 0, y: 4 }];
+  const prev = positions(g);
+  g.applyMoves(new Map([['p0', { dir: 'right', dist: 2 }]]));
+  const { pickups, spawned } = g.collectStars(prev);
+  assert.deepEqual(pickups.map(k => k.big), [true]);
+  assert.equal(g.stars.filter(st => st.big).length, 1);
+  assert.ok(spawned.some(st => st.big), 'the new でか⭐ is reported as spawned');
+  assert.ok(!g.stars.some(st => st.big && st.x === 1 && st.y === 0));
+});
+
+// レビューで見つかったこと：たまボックスの上に とどまった（または せきがえで 乗った）人は、たまに 空きがあっても ひろえなかった
+test('たまボックス: a piece that stays on a box takes it when it has room for たま', () => {
+  const g = makeGame([{ pos: { x: 1, y: 0 }, ammo: 1 }, { pos: { x: 4, y: 4 } }], 5);
+  g.gimmicks.ammoBox = true;
+  g.boxes = [{ x: 1, y: 0 }, { x: 4, y: 0 }];
+  const prev = positions(g);
+  g.applyMoves(new Map());
+  const { boxPickups } = g.collectStars(prev);
+  assert.deepEqual(boxPickups.map(k => [k.id, k.pos.x, k.pos.y, k.gain]), [['p0', 1, 0, 2]]);
+  assert.equal(g.players.get('p0').ammo, 3);
+  assert.ok(!g.boxes.some(b => b.x === 1 && b.y === 0));
+});

@@ -329,8 +329,12 @@ class GameManager {
     return spawned;
   }
   // ⭐ が足りない分を、駒も ⭐ も たまボックスもないマスに置く（exclude のマスにも置かない）。置いたマスを返す。
+  // でか⭐ がオンで 盤に でか⭐ がなくなったら、足りていても 1こ ふやして でか⭐ にする
+  // （ほしの あめ で ⭐ が多いときに でか⭐ が拾われると、補充が 0こ で でか⭐ が出なくなるため）
   placeStars(rng, exclude = []) {
-    return this.spawnStars(rng, GameManager.starCountFor(this.mapSize) - this.stars.length, exclude);
+    const spawned = this.spawnStars(rng, GameManager.starCountFor(this.mapSize) - this.stars.length, exclude);
+    if (this.gimmicks.bigStar && !this.stars.some(st => st.big)) spawned.push(...this.spawnStars(rng, 1, exclude));
+    return spawned;
   }
   // たまボックスが足りない分を置く（ギミック「たまボックス」がオンのときだけ）。置いたマスを返す。
   placeBoxes(rng, exclude = []) {
@@ -344,6 +348,7 @@ class GameManager {
   // 移動で通ったマス・止まったマスの ⭐ と たまボックスを拾う（同じものを複数人が通ったら席順で先の人）。
   // ⭐ は 1こ（でか⭐ は BIG_STAR_POINTS こ）。ラストスパートは 2倍。
   // たまボックスは たま +BOX_AMMO（3こまで）。たまが いっぱいの人は ひろわない。
+  // 動かなかった人（せきがえで 乗った人も）は、いまいる マスの たまボックスを ひろう。
   // そのあと ⭐ と たまボックスを補充する。prev は移動前の位置。
   collectStars(prev) {
     const mult = this.pointMultiplier();
@@ -354,9 +359,10 @@ class GameManager {
       if (!from) continue;
       const dx = Math.sign(p.pos.x - from.x), dy = Math.sign(p.pos.y - from.y);
       const steps = Math.abs(p.pos.x - from.x) + Math.abs(p.pos.y - from.y);
-      let c = { x: from.x, y: from.y };
-      for (let i = 0; i < steps; i++) {
-        c = { x: c.x + dx, y: c.y + dy };
+      const cells = [];
+      for (let i = 1; i <= steps; i++) cells.push({ x: from.x + dx * i, y: from.y + dy * i });
+      if (!steps) cells.push({ x: p.pos.x, y: p.pos.y });
+      for (const c of cells) {
         const k = this.stars.findIndex(st => st.x === c.x && st.y === c.y);
         if (k >= 0) {
           const big = !!this.stars[k].big;
