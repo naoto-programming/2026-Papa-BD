@@ -331,7 +331,8 @@ const scenarios = {
       const p = await ctx.context.newPage();
       p.on('pageerror', (e) => ctx.errors.push(`pageerror(${label}): ${e.message}`));
       await p.setViewportSize({ width: w, height: h });
-      await setup(p, { names: ['', '', '', '', '', ''], types: ['human', 'cpu', 'cpu', 'cpu', 'cpu', 'cpu'], mapSize: 5, maxTurns: 12 });
+      // 5人（人数が 奇数なら、まんなかの人が 2人を ねらえる 3人組が できる）
+      await setup(p, { names: ['', '', '', '', ''], types: ['human', 'cpu', 'cpu', 'cpu', 'cpu'], mapSize: 5, maxTurns: 12 });
       await waitForChoice(p);
       const square = async (when) => {
         await sleep(450);
@@ -377,8 +378,9 @@ const scenarios = {
   // ⚡ つらぬく も うつ と おなじ「だれを ねらう？」で 相手を えらび、公開で つらぬく が 出る（たまは いつも 2こ）
   async targetPadNamesTargets(page) {
     await ammoOneEachTurn(page, 2);
-    const names = ['あか', 'みどり', 'きいろ', 'あお', 'ぴんく', 'みずいろ'];
-    await setup(page, { names, types: ['human', 'cpu', 'cpu', 'cpu', 'cpu', 'cpu'], mapSize: 5, maxTurns: 12 });
+    // 2026-12-24 から 人数が 偶数なら いつも 1対1。2人を ねらえるのは 3人組の まんなかの人だけなので、5人で ためす
+    const names = ['あか', 'みどり', 'きいろ', 'あお', 'ぴんく'];
+    await setup(page, { names, types: ['human', 'cpu', 'cpu', 'cpu', 'cpu'], mapSize: 5, maxTurns: 12 });
     await untilTargetPad(page);
     if (process.env.SCRATCH) await page.screenshot({ path: `${process.env.SCRATCH}/target-pad.png` });
     const labels = await page.locator('.target-btn').allInnerTexts();
@@ -450,7 +452,7 @@ const scenarios = {
   // ねらえる相手が2人以上のとき、「うつ」の2度押しで相手が勝手に決まらない。
   // 「やめる」の2度押しで、下にある行動ボタンが押されない。
   async shootDoubleTapOpensPad(page) {
-    await setup(page, { names: ['', '', '', '', '', ''], types: ['human', 'cpu', 'cpu', 'cpu', 'cpu', 'cpu'], mapSize: 5, maxTurns: 12 });
+    await setup(page, { names: ['', '', '', '', ''], types: ['human', 'cpu', 'cpu', 'cpu', 'cpu'], mapSize: 5, maxTurns: 12 });
     await untilTargetPad(page);
     await sleep(450);
     await page.locator('#target-cancel').click();
