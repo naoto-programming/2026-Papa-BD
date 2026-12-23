@@ -236,12 +236,13 @@ test('gimmickLine: one log line naming the gimmicks that are on', () => {
 });
 
 test('parseGimmicks: reads the saved toggles, every key present, only true counts as on', () => {
-  assert.deepEqual(Stage.parseGimmicks('{"bigStar":true,"happening":true}', GIMMICKS), { bigStar: true, ammoBox: false, happening: true });
-  assert.deepEqual(Stage.parseGimmicks('{"ammoBox":"yes","old":true}', GIMMICKS), { bigStar: false, ammoBox: false, happening: false });
+  assert.deepEqual(Stage.parseGimmicks('{"bigStar":true,"happening":true}', GIMMICKS), { bigStar: true, happening: true });
+  // たまボックスは 2026-12-24 に なくなった：まえに オンで 保存していても のこらない
+  assert.deepEqual(Stage.parseGimmicks('{"ammoBox":true,"old":true}', GIMMICKS), { bigStar: false, happening: false });
 });
 
 test('parseGimmicks: nothing saved or broken data means all off', () => {
-  const off = { bigStar: false, ammoBox: false, happening: false };
+  const off = { bigStar: false, happening: false };
   assert.deepEqual(Stage.parseGimmicks(null, GIMMICKS), off);
   assert.deepEqual(Stage.parseGimmicks('{oops', GIMMICKS), off);
   assert.deepEqual(Stage.parseGimmicks('[true]', GIMMICKS), off);

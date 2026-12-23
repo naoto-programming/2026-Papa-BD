@@ -641,16 +641,11 @@ test('board stars are gone: no star pickups, no star rain, and game.stars is nev
   assert.equal(r.ctx.texts.filter(s => s === '3').length, 2, 'nothing drawn for them (only the coordinates)');
 });
 
-test('ammo boxes and the big star holder are part of the signature', () => {
+test('the big star holder is part of the signature', () => {
   const g = gimmickGame();
   const r = drawable(g);
-  assert.equal(g.boxes.length, 2);
   assert.equal(g.bigStarHolder, null);
   const before = r.signature();
-  const box = g.boxes.pop();
-  assert.notEqual(r.signature(), before, 'a box taken');
-  g.boxes.push(box);
-  assert.equal(r.signature(), before);
   g.bigStarHolder = 'p1';
   const held = r.signature();
   assert.notEqual(held, before, 'the big star shows up on its holder');
@@ -663,7 +658,7 @@ test('ammo boxes and the big star holder are part of the signature', () => {
   assert.equal(r.needsFrame(later), true, 'and redraws when the holder changes');
 });
 
-test('the board draws guard shields, boxes, the big star on its holder with its 3 and CPU cards without errors', () => {
+test('the board draws guard shields, the big star on its holder with its 3 and CPU cards without errors', () => {
   const g = gimmickGame();
   const r = drawable(g);
   r.setCpuReady(['p2']);
@@ -677,7 +672,6 @@ test('the board draws guard shields, boxes, the big star on its holder with its 
   r.draw();
   assert.equal(r.bigStarHeldBy(performance.now()), 'p1');
   assert.equal(threes(), 3, 'the 3 on the big star of its holder');
-  g.players.get('p0').pos = { ...g.boxes[0] }; // 箱の上に立つ
   g.players.get('p0').ammo = 3;
   r.ctx.texts.length = 0;
   r.setCpuReady(null);
@@ -835,18 +829,6 @@ test('playBoxPickups bursts the crate with +N ammo and resolves after about 700m
   assert.equal(s.done, true);
   assert.equal(r.animating(), false);
   r.draw();
-});
-
-test('new boxes pop in', () => {
-  const g = gimmickGame();
-  const r = drawable(g);
-  r.draw();
-  r.lastSig = r.signature(); r.wasBusy = false;
-  const seen = r.boxSeen.get(`${g.boxes[0].x},${g.boxes[0].y}`);
-  assert.ok(Number.isFinite(seen));
-  assert.equal(r.needsFrame(seen + 10), true, 'popping');
-  assert.equal(r.needsFrame(seen + GameRenderer.BOX_POP_MS + 1), true, 'one last frame');
-  assert.equal(r.needsFrame(seen + GameRenderer.BOX_POP_MS + 2), false, 'then it rests');
 });
 
 test('playHappening resolves at once with nothing to show (and stops the one before)', async () => {

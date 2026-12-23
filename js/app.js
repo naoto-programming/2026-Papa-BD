@@ -317,18 +317,12 @@ class GameApp {
       if (!alive()) return;
     }
 
-    // 移動（1回だけ）。通った たまボックスは 動き終わってから拾う（盤の ⭐ は 2026-12-23 で なくなった）
+    // 移動（1回だけ。盤の ⭐ は 2026-12-23、たまボックスは 2026-12-24 で なくなった）
     this.setPhase('いどう中', '#70a1ff');
     const prev = new Map([...g.players].map(([id, p]) => [id, { ...p.pos }]));
     g.applyMoves(g.computeAutoMoves());
     await this.renderer.playMove(prev, this.actualMoves(prev));
-    const { boxPickups } = g.collectBoxes(prev);
-    if (boxPickups.length) {
-      for (const b of boxPickups) this.log(Stage.boxLog(g.players.get(b.id).name, b), 'charge');
-      await this.renderer.playBoxPickups(boxPickups);
-      if (!alive()) return;
-      this.updatePlayerInfo();
-    }
+    if (!alive()) return;
 
     // CPU は 人間が選ぶ前に、その場に合わせて まとめて きめておく（シード・ターン・席で決まるので、人間が何を選んでも かわらない）。
     // 人間は 3つに 分ける：ならんだ相手と ないしょで えらぶ人（choosers）・だれとも ならんでいなくて たまが 1〜2こ で、

@@ -3,7 +3,9 @@ const DIRECTIONS = ['up','down','left','right'];
 const DIR_VEC = {up:{x:0,y:-1},down:{x:0,y:1},left:{x:-1,y:0},right:{x:1,y:0}};
 // 数字は「たま」だけ。ためる +1（上限 MAX_AMMO）、うつ 1こ、つらぬく 2こ、まもる 0こ（続けて使えるのは MAX_GUARD_STREAK ターンまで）、
 // はねかえす 2こ。⭐（ほしあつめ）は だれとも ならんでいない ターンだけ（CALM_STAR）
-// つらぬく（2026-12-23 ユーザーの希望）：まもるを わって 当たる。はねかえすには ふつうの弾と同じく はね返され、弾どうしは 相殺
+// つらぬく（2026-12-23 ユーザーの希望）：まもるを わって 当たる。はねかえすには ふつうの弾と同じく はね返される。
+// 弾どうしが ぶつかると（2026-12-24 ユーザーの希望「貫通弾と弾はぶつかった時に貫通弾のみが爆散して弾はそのまま相手に当たる」）
+// つらぬく は かならず くだける。ふつうの弾は、ほかの ふつうの弾と ぶつかったときだけ きえる（つらぬく だけなら そのまま とぶ）
 const MAX_AMMO = 3;
 const START_AMMO = 1;
 const ACTION_COSTS = { charge: 0, shoot: 1, pierce: 2, guard: 0, reflect: 2, star: 1 };
@@ -11,6 +13,9 @@ const ACTION_COSTS = { charge: 0, shoot: 1, pierce: 2, guard: 0, reflect: 2, sta
 // ユーザーの指摘「ステージ上に落ちている星だと どうにもならない運要素が出てしまう」）。
 // ただで もらえると「いつも ⭐」が いちばん強かったので、たま 1こと こうかん（ためる たま+1 と どちらか えらぶ）
 const CALM_STAR = 1;
+// ふつうの弾（うつ）で 当てたら、うった人の たまが この数 もどる（2026-12-24 ユーザーの希望「通常弾のみ当てた場合に弾+1」。
+// ふだんの ターンも ラストスパートも。つらぬく・はねかえした弾・ふせがれた弾は もどらない）
+const SHOT_HIT_AMMO = 1;
 // 1い（ターンの はじめ。全員 同点なら なし）に、1いでない人が 当てると もらえる ⭐（2026-12-23 ゲームバランス。
 // 2人の 同点が 3割 → 2割弱、ラストスパート前の 1いの 勝ち 65% → 57%）
 const BOUNTY_POINTS = 1;
@@ -33,10 +38,10 @@ const SHOWDOWN_TRIES = 12;
 const POLISH_PASSES = 3;
 
 // ==================== ギミック（設定で オン・オフ。2026-12-20 ユーザーの希望。中身は Claude の おすすめ） ====================
-// ふやすときは ここに 1つ足し、GameManager に そのしくみを書く（設定画面は この一覧から作る）
+// ふやすときは ここに 1つ足し、GameManager に そのしくみを書く（設定画面は この一覧から作る）。
+// たまボックス は 2026-12-24 に なくした（駒は じどうで うごくので、だれが ひろうかは 運だった。ユーザーの希望「運ゲー要素を無くして」）
 const GIMMICKS = [
   { key: 'bigStar', emoji: '🌟', name: 'でか⭐', desc: 'あてて うばいあう。さいごに もっていたら ⭐+3' },
-  { key: 'ammoBox', emoji: '📦', name: 'たまボックス', desc: 'とおると たまが +2' },
   { key: 'happening', emoji: '🎲', name: 'ハプニング', desc: '3ターンごとに ルーレットで なにかが おこる' },
 ];
 // ハプニングの ルーレットに 出るもの
@@ -47,7 +52,6 @@ const HAPPENINGS = [
   { key: 'comeback', emoji: '🙌', name: 'ぎゃくてん チャンス', desc: 'いちばん ⭐が すくない人に ⭐+2！' },
 ];
 const BIG_STAR_POINTS = 3;   // でか⭐ を さいごに もっていた人の ⭐
-const BOX_AMMO = 2;          // たまボックスで ふえる たま
 const HAPPENING_EVERY = 3;   // ハプニングは このターンごと（さいごのターンは のぞく）
 const COMEBACK_POINTS = 2;   // ぎゃくてん チャンスの ⭐
 // ボーナス⭐発表の賞（同点は全員、数が0の賞は出さない）。どれも ⭐+1
@@ -173,7 +177,9 @@ class TurnResolver {
     return bullets;
   }
   // 弾を1マスずつ進める。各ステップの判定順:
-  // 1. 盤外  2. すれ違い（相殺）  3. プレイヤーのいないマスでの衝突（相殺）  4. プレイヤーのいるマス（命中/ガード/リフレクト）
+  // 1. 盤外  2. すれ違い  3. プレイヤーのいないマスでの衝突  4. プレイヤーのいるマス（命中/ガード/リフレクト）
+  // 2 と 3 で ぶつかった弾は、つらぬく なら くだけ、ふつうの弾は ほかの ふつうの弾とも ぶつかったときだけ きえる。
+  // clashes には ぶつかった ところと、そのまま とんでいく ふつうの弾（through、bulletId）を のこす
   resolveBulletMovement(bullets, actions, result) {
     const same = (a, b) => a.x === b.x && a.y === b.y;
     const playerAt = (pos) => { for (const p of this.players.values()) if (same(p.pos, pos)) return p; return null; };
@@ -196,20 +202,20 @@ class TurnResolver {
       for (const b of active) {
         if (this.outOfBounds(b.pos)) { b.path.pop(); finish(b, 'out'); done.add(b); }
       }
-      // 2. すれ違い
+      // 2. すれ違い（2つずつ。くだけた弾の 線は ぶつかった まんなかで おわる）
+      const swaps = [];
       for (let i = 0; i < active.length; i++) {
         for (let j = i + 1; j < active.length; j++) {
           const a = active[i], c = active[j];
           if (done.has(a) || done.has(c)) continue;
-          if (same(a.pos, c.prev) && same(c.pos, a.prev)) {
-            const mid = { x: (a.prev.x + a.pos.x) / 2, y: (a.prev.y + a.pos.y) / 2 };
-            a.path[a.path.length - 1] = { ...mid };
-            c.path[c.path.length - 1] = { ...mid };
-            finish(a, 'clash'); finish(c, 'clash'); done.add(a); done.add(c);
-            result.clashes.push({ ...mid, step });
-          }
+          if (same(a.pos, c.prev) && same(c.pos, a.prev)) swaps.push([a, c]);
         }
       }
+      const midOf = (a, c) => ({ x: (a.prev.x + a.pos.x) / 2, y: (a.prev.y + a.pos.y) / 2 });
+      const burst = new Map();
+      for (const [a, c] of swaps) for (const [b, o] of [[a, c], [c, a]]) if (b.pierce || !o.pierce) burst.set(b, midOf(a, c));
+      for (const [a, c] of swaps) result.clashes.push({ ...midOf(a, c), step, through: [a, c].filter(b => !burst.has(b)).map(b => b.bulletId) });
+      for (const [b, mid] of burst) { b.path[b.path.length - 1] = { ...mid }; finish(b, 'clash'); done.add(b); }
       // 3. プレイヤーのいないマスでの衝突
       const byCell = new Map();
       for (const b of active) {
@@ -220,8 +226,10 @@ class TurnResolver {
       }
       for (const list of byCell.values()) {
         if (list.length < 2 || playerAt(list[0].pos)) continue;
-        for (const b of list) { finish(b, 'clash'); done.add(b); }
-        result.clashes.push({ ...list[0].pos, step });
+        const normal = list.filter(b => !b.pierce);
+        const through = normal.length === 1 ? normal : [];
+        for (const b of list) if (!through.includes(b)) { finish(b, 'clash'); done.add(b); }
+        result.clashes.push({ ...list[0].pos, step, through: through.map(b => b.bulletId) });
       }
       // 4. プレイヤーのいるマス
       // 同じ ステップに 着いた 弾は つらぬく から（さきに まもるを わるので、いっしょに 着いた 弾も 当たる）
@@ -232,11 +240,11 @@ class TurnResolver {
         const a = actions.get(p.id);
         const record = (kind, byReflection, extra) => result.hits.push({ kind, targetId: p.id, shooterId: b.ownerId, byReflection, bulletId: b.bulletId, step, pierce: b.pierce, ...extra });
         if (b.isReflected) {
-          record('hit', true, this.scoreHit(p, b)); finish(b, 'hit'); done.add(b);
+          record('hit', true, this.scoreHit(p, b, result)); finish(b, 'hit'); done.add(b);
         } else if (a?.type === 'guard' && !broken.has(p.id) && b.pierce) {
           // つらぬく は まもるを わって 当たる
           broken.add(p.id);
-          record('hit', false, { ...this.scoreHit(p, b), brokeGuard: true }); finish(b, 'hit'); done.add(b);
+          record('hit', false, { ...this.scoreHit(p, b, result), brokeGuard: true }); finish(b, 'hit'); done.add(b);
         } else if (a?.type === 'guard' && !broken.has(p.id)) {
           p.blockCount++;
           // ラストスパートは ふせいだ人の たまが ふえる（いっぱいなら ふえない）
@@ -250,21 +258,27 @@ class TurnResolver {
           b.isReflected = true;
           b.ownerId = p.id;
         } else {
-          record('hit', false, this.scoreHit(p, b)); finish(b, 'hit'); done.add(b);
+          record('hit', false, this.scoreHit(p, b, result)); finish(b, 'hit'); done.add(b);
         }
       }
       active = active.filter(b => !done.has(b));
     }
   }
-  // 当てた人（はね返した弾ならはね返した人）に ⭐ を入れる。{ points: 入れた数, bounty: そのうち 1いに 当てた ぶん } を返す。
-  // 1（ラストスパートは SPURT_BONUS.hitPoints）、1いに 当てたら +BOUNTY_POINTS。ぜんぶ × multiplier
-  scoreHit(target, bullet) {
+  // 当てた人（はね返した弾ならはね返した人）に ⭐ を入れる。{ points: 入れた数, bounty: そのうち 1いに 当てた ぶん,
+  // refund: もどった たま } を返す。⭐ は 1（ラストスパートは SPURT_BONUS.hitPoints）、1いに 当てたら +BOUNTY_POINTS。ぜんぶ × multiplier。
+  // ふつうの弾（はね返されていない うつ）なら、うった人の たまが SHOT_HIT_AMMO もどる（3こまで）
+  scoreHit(target, bullet, result) {
     target.hitCount++;
     const bounty = this.leaders.has(target.id) && !this.leaders.has(bullet.ownerId) ? BOUNTY_POINTS * this.multiplier : 0;
     const points = (this.spurt ? SPURT_BONUS.hitPoints : 1) * this.multiplier + bounty;
     const shooter = this.players.get(bullet.ownerId);
-    if (shooter) { shooter.score += points; shooter.landedCount++; }
-    return { points, bounty };
+    let refund = 0;
+    if (shooter) {
+      shooter.score += points; shooter.landedCount++;
+      if (!bullet.pierce && !bullet.isReflected) refund = Math.max(0, Math.min(SHOT_HIT_AMMO, MAX_AMMO - shooter.ammo));
+      if (refund > 0) { shooter.ammo += refund; if (result) this.addChange(result.ammoChanges, shooter.id, refund); }
+    }
+    return { points, bounty, refund };
   }
   resolveCharges(actions, result) {
     for (const [id, p] of this.players) {
@@ -303,7 +317,6 @@ class GameManager {
     this.turnResults = [];
     this.cpuDifficulty = 'normal';
     this.seed = null;
-    this.boxes = [];
     this.gimmicks = GameManager.gimmicksFrom();
     this.pairCounts = new Map();
     this.lastHappening = null;
@@ -338,55 +351,6 @@ class GameManager {
     this.lastHappening = null;
     this.bigStarHolder = null;
     this.doubleTurn = null;
-    this.boxes = [];
-    this.placeBoxes(new SeededRandom(this.seed + '_boxes'));
-  }
-  // たまボックスの数（ギミック「たまボックス」がオンのとき）。1こ だと 1試合に 0.4〜0.7回しか ひろわれないので 2こ
-  static boxCountFor() { return 2; }
-  // 駒・たまボックス・exclude の どれもない マス（左上から順）
-  freeCells(exclude = []) {
-    const taken = new Set([...this.players.values()].map(p => `${p.pos.x},${p.pos.y}`));
-    for (const c of [...exclude, ...this.boxes]) taken.add(`${c.x},${c.y}`);
-    const free = [];
-    for (let y = 0; y < this.mapSize; y++) for (let x = 0; x < this.mapSize; x++) if (!taken.has(`${x},${y}`)) free.push({ x, y });
-    return free;
-  }
-  // たまボックスが足りない分を置く（ギミック「たまボックス」がオンのときだけ）。置いたマスを返す。
-  placeBoxes(rng, exclude = []) {
-    if (!this.gimmicks.ammoBox) return [];
-    const want = GameManager.boxCountFor(this.mapSize) - this.boxes.length;
-    if (want <= 0) return [];
-    const spawned = rng.shuffle(this.freeCells(exclude)).slice(0, want);
-    this.boxes.push(...spawned);
-    return spawned;
-  }
-  // 移動で通ったマス・止まったマスの たまボックスを拾う（同じものを複数人が通ったら席順で先の人）。
-  // たま +BOX_AMMO（3こまで）。たまが いっぱいの人は ひろわない。
-  // 動かなかった人（せきがえで 乗った人も）は、いまいる マスの たまボックスを ひろう。
-  // そのあと たまボックスを補充する。prev は移動前の位置。
-  collectBoxes(prev) {
-    const boxPickups = [];
-    for (const [id, p] of this.players) {
-      const from = prev.get(id);
-      if (!from) continue;
-      const dx = Math.sign(p.pos.x - from.x), dy = Math.sign(p.pos.y - from.y);
-      const steps = Math.abs(p.pos.x - from.x) + Math.abs(p.pos.y - from.y);
-      const cells = [];
-      for (let i = 1; i <= steps; i++) cells.push({ x: from.x + dx * i, y: from.y + dy * i });
-      if (!steps) cells.push({ x: p.pos.x, y: p.pos.y });
-      for (const c of cells) {
-        const b = this.boxes.findIndex(bx => bx.x === c.x && bx.y === c.y);
-        if (b >= 0 && p.ammo < MAX_AMMO) {
-          this.boxes.splice(b, 1);
-          const gain = Math.min(BOX_AMMO, MAX_AMMO - p.ammo);
-          p.ammo += gain;
-          boxPickups.push({ id, pos: { ...c }, gain });
-        }
-      }
-    }
-    // 拾ったマスにすぐ新しいものが出ると、拾っていないように見えるので避ける
-    const boxSpawned = this.placeBoxes(new SeededRandom(`${this.seed}_${this.currentTurn}_boxes`), boxPickups.map(k => k.pos));
-    return { boxPickups, boxSpawned };
   }
   // ==================== ハプニング（ギミック） ====================
   // ハプニングが起きるターンか（HAPPENING_EVERY ターンごと。さいごのターンは のぞく）
@@ -949,4 +913,4 @@ class GameManager {
   }
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { PLAYER_COLORS, DIRECTIONS, DIR_VEC, ACTION_COSTS, CALM_STAR, BOUNTY_POINTS, SPURT_BONUS, MAX_AMMO, START_AMMO, LAST_SPURT_TURNS, MAX_GUARD_STREAK, SHOWDOWN_CHANCE, GIMMICKS, HAPPENINGS, BIG_STAR_POINTS, BOX_AMMO, SeededRandom, TurnResolver, GameManager };
+if (typeof module !== 'undefined' && module.exports) module.exports = { PLAYER_COLORS, DIRECTIONS, DIR_VEC, ACTION_COSTS, CALM_STAR, BOUNTY_POINTS, SPURT_BONUS, MAX_AMMO, START_AMMO, LAST_SPURT_TURNS, MAX_GUARD_STREAK, SHOWDOWN_CHANCE, GIMMICKS, HAPPENINGS, BIG_STAR_POINTS, SHOT_HIT_AMMO, SeededRandom, TurnResolver, GameManager };

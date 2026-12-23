@@ -6,7 +6,7 @@ test('engine module exports the game classes', () => {
   for (const k of ['SeededRandom', 'TurnResolver', 'GameManager']) assert.equal(typeof E[k], 'function');
   assert.deepEqual(E.DIRECTIONS, ['up', 'down', 'left', 'right']);
   assert.deepEqual(E.ACTION_COSTS, { charge: 0, shoot: 1, pierce: 2, guard: 0, reflect: 2, star: 1 });
-  assert.deepEqual([E.CALM_STAR, E.BOUNTY_POINTS], [1, 1]);
+  assert.deepEqual([E.CALM_STAR, E.BOUNTY_POINTS, E.SHOT_HIT_AMMO], [1, 1, 1]);
   assert.deepEqual([E.MAX_AMMO, E.START_AMMO, E.LAST_SPURT_TURNS, E.MAX_GUARD_STREAK], [3, 1, 2, 2]);
   assert.deepEqual(E.SHOWDOWN_CHANCE, [1, 0.7, 0.45, 0.2, 0]);
 });
@@ -165,11 +165,46 @@ test('はねかえす sends つらぬく back like any other bullet', () => {
   assert.equal(r.bulletTrails[0].isReflected, true);
 });
 
-test('つらぬく and a normal shot meet head-on and cancel', () => {
-  const g = makeGame([{ pos: { x: 0, y: 3 }, ammo: 2 }, { pos: { x: 4, y: 3 }, ammo: 1 }]);
-  const r = g.resolveTurn(act({ p0: { type: 'pierce', direction: 'right' }, p1: { type: 'shoot', direction: 'left' } }));
+// 2026-12-24 ユーザーの希望「貫通弾と弾はぶつかった時に貫通弾のみが爆散して弾はそのまま相手に当たる」
+test('つらぬく and a normal shot meet head-on: only つらぬく bursts, and the normal shot flies on and hits', () => {
+  // 偶数（あいだの マスで ぶつかる）・奇数（すれちがう）・となり どうし
+  for (const [bx, mid] of [[4, 2], [3, 1.5], [1, 0.5]]) {
+    const g = makeGame([{ pos: { x: 0, y: 3 }, ammo: 2 }, { pos: { x: bx, y: 3 }, ammo: 1 }]);
+    const r = g.resolveTurn(act({ p0: { type: 'pierce', direction: 'right' }, p1: { type: 'shoot', direction: 'left' } }));
+    assert.deepEqual(r.clashes.map(c => [c.x, c.y, c.through]), [[mid, 3, ['p1_t0']]], `distance ${bx}`);
+    assert.deepEqual(r.hits.map(h => [h.kind, h.shooterId, h.targetId, h.pierce, h.step]), [['hit', 'p1', 'p0', false, bx]], `distance ${bx}`);
+    assert.deepEqual(r.bulletTrails.map(t => [t.ownerId, t.pierce, t.end]).sort(), [['p0', true, 'clash'], ['p1', false, 'hit']]);
+    assert.deepEqual([g.players.get('p0').score, g.players.get('p1').score], [0, 1]);
+  }
+});
+
+test('two normal shots still cancel each other, even with つらぬく in the same crash', () => {
+  // ふつう 2つ ＋ つらぬく 1つ が おなじ マスに：ぜんぶ きえる
+  let g = makeGame([{ pos: { x: 0, y: 3 }, ammo: 1 }, { pos: { x: 4, y: 3 }, ammo: 1 }, { pos: { x: 2, y: 1 }, ammo: 2 }]);
+  let r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' }, p1: { type: 'shoot', direction: 'left' }, p2: { type: 'pierce', direction: 'down' } }));
   assert.equal(r.hits.length, 0);
-  assert.deepEqual(r.clashes.map(c => [c.x, c.y]), [[2, 3]]);
+  assert.deepEqual(r.clashes.map(c => [c.x, c.y, c.through]), [[2, 3, []]]);
+  assert.ok(r.bulletTrails.every(t => t.end === 'clash'));
+  // つらぬく 2つ ＋ ふつう 1つ：ふつうの弾だけ のこって 下の人に 当たる
+  g = makeGame([{ pos: { x: 0, y: 3 }, ammo: 2 }, { pos: { x: 4, y: 3 }, ammo: 2 }, { pos: { x: 2, y: 1 }, ammo: 1 }, { pos: { x: 2, y: 5 } }]);
+  r = g.resolveTurn(act({ p0: { type: 'pierce', direction: 'right' }, p1: { type: 'pierce', direction: 'left' }, p2: { type: 'shoot', direction: 'down' }, p3: { type: 'charge' } }));
+  assert.deepEqual(r.clashes.map(c => [c.x, c.y, c.through]), [[2, 3, ['p2_t0']]]);
+  assert.deepEqual(r.hits.map(h => [h.kind, h.shooterId, h.targetId, h.step]), [['hit', 'p2', 'p3', 4]]);
+});
+
+test('つらぬく and つらぬく meet head-on and both burst', () => {
+  const g = makeGame([{ pos: { x: 0, y: 3 }, ammo: 2 }, { pos: { x: 3, y: 3 }, ammo: 2 }]);
+  const r = g.resolveTurn(act({ p0: { type: 'pierce', direction: 'right' }, p1: { type: 'pierce', direction: 'left' } }));
+  assert.equal(r.hits.length, 0);
+  assert.deepEqual(r.clashes.map(c => [c.x, c.y, c.through]), [[1.5, 3, []]]);
+});
+
+test('a normal shot that was sent back by はねかえす also flies through つらぬく', () => {
+  // p0 の うつ を p1 が はねかえす。もどる弾に p2 の つらぬく が ぶつかる（p2 の弾だけ きえて、p0 に 当たる）
+  const g = makeGame([{ pos: { x: 0, y: 3 }, ammo: 1 }, { pos: { x: 2, y: 3 }, ammo: 2 }, { pos: { x: 1, y: 0 }, ammo: 2 }]);
+  const r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' }, p1: { type: 'reflect' }, p2: { type: 'pierce', direction: 'down' } }));
+  assert.deepEqual(r.hits.map(h => [h.kind, h.shooterId, h.targetId]), [['reflect', 'p0', 'p1'], ['hit', 'p1', 'p0']]);
+  assert.deepEqual(r.clashes.map(c => [c.x, c.y, c.through]), [[1, 3, ['p0_t0']]]);
 });
 
 test('つらぬく needs 2 たま; with less it becomes ためる', () => {
@@ -484,6 +519,38 @@ test('last spurt: blocking a bullet with まもる gives 1 たま and no star; o
 });
 
 // 1こ だと たま2こで 2ターンとも はねかえせて、1位が かならず にげきれた
+// 2026-12-24 ユーザーの希望「通常弾のみ当てた場合に弾+1」（ふだんの ターンも ラストスパートも）
+test('a normal shot that hits gives 1 たま back, in every turn; つらぬく, はねかえす and blocked shots give none', () => {
+  for (const spurt of [false, true]) {
+    const mk = (specs) => spurt ? spurtGame(specs) : makeGame(specs);
+    const at = `spurt ${spurt}`;
+    // うつ で 当てた：たま 1 → 0 → 1（ターンの へりかたは 0）
+    let g = mk([{ pos: { x: 0, y: 3 }, ammo: 1 }, { pos: { x: 3, y: 3 }, ammo: 0 }]);
+    let r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' }, p1: { type: 'charge' } }));
+    assert.equal(r.hits.find(h => h.kind === 'hit').refund, 1, at);
+    assert.equal(g.players.get('p0').ammo, 1, at);
+    assert.equal(r.ammoChanges.get('p0'), 0, at);
+    // たま 3 で うっても 3 に もどる
+    g = mk([{ pos: { x: 0, y: 3 }, ammo: 3 }, { pos: { x: 3, y: 3 }, ammo: 0 }]);
+    g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' } }));
+    assert.equal(g.players.get('p0').ammo, 3, at);
+    // つらぬく で 当てても もどらない
+    g = mk([{ pos: { x: 0, y: 3 }, ammo: 2 }, { pos: { x: 3, y: 3 }, ammo: 0 }]);
+    r = g.resolveTurn(act({ p0: { type: 'pierce', direction: 'right' }, p1: { type: 'guard' } }));
+    assert.equal(r.hits.find(h => h.kind === 'hit').refund, 0, at);
+    assert.equal(g.players.get('p0').ammo, 0, at);
+    // はねかえした 弾で 当てても、だれの たまも もどらない
+    g = mk([{ pos: { x: 0, y: 3 }, ammo: 1 }, { pos: { x: 3, y: 3 }, ammo: 2 }]);
+    r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' }, p1: { type: 'reflect' } }));
+    assert.equal(r.hits.find(h => h.kind === 'hit').refund, 0, at);
+    assert.deepEqual([g.players.get('p0').ammo, g.players.get('p1').ammo], [0, 0], at);
+    // まもるで ふせがれたら もどらない
+    g = mk([{ pos: { x: 0, y: 3 }, ammo: 1 }, { pos: { x: 3, y: 3 }, ammo: 3 }]);
+    g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' }, p1: { type: 'guard' } }));
+    assert.equal(g.players.get('p0').ammo, 0, at);
+  }
+});
+
 test('はねかえす costs 2 たま in the last spurt too', () => {
   const g = spurtGame([{ pos: { x: 0, y: 3 } }, { pos: { x: 3, y: 3 }, ammo: 1 }]);
   assert.equal(g.costOf('reflect'), 2);
@@ -1012,13 +1079,16 @@ const gimmickGame = (gimmicks, n = 2, size = 5, seed = 'gm', maxTurns = 8) => {
 const occupiedCells = (g) => new Set([...g.players.values()].map(p => key(p.pos)));
 
 test('GIMMICKS lists the optional gimmicks, and every one is off unless turned on', () => {
-  assert.deepEqual(E.GIMMICKS.map(x => x.key), ['bigStar', 'ammoBox', 'happening']);
+  // たまボックスは 2026-12-24 に なくした（ユーザーの希望「運ゲー要素を無くして」）
+  assert.deepEqual(E.GIMMICKS.map(x => x.key), ['bigStar', 'happening']);
   for (const x of E.GIMMICKS) for (const f of ['emoji', 'name', 'desc']) assert.equal(typeof x[f], 'string', `${x.key}.${f}`);
   assert.deepEqual(E.HAPPENINGS.map(x => x.key), ['double', 'fullAmmo', 'shuffle', 'comeback']);
   const g = gimmickGame(undefined);
-  assert.deepEqual(g.gimmicks, { bigStar: false, ammoBox: false, happening: false });
+  assert.deepEqual(g.gimmicks, { bigStar: false, happening: false });
   assert.equal(g.bigStarHolder, null);
-  assert.deepEqual(g.boxes, []);
+  // まえに たまボックスを オンにして 保存した 設定でも、なにも おきない
+  assert.deepEqual(GameManager.gimmicksFrom({ ammoBox: true, bigStar: true }), { bigStar: true, happening: false });
+  assert.equal(typeof g.collectBoxes, 'undefined');
   for (let t = 0; t < 8; t++) { g.currentTurn = t; assert.equal(g.isHappeningTurn(), false); }
 });
 
@@ -1092,55 +1162,6 @@ test('でか⭐ turned off: hits never hand it out and there is no award', () =>
 });
 
 // 1こ だと 1試合に 0.4〜0.7回しか ひろわれないので、どの盤も 2こ
-test('たまボックス: two boxes sit on empty cells', () => {
-  for (const [size, count] of [[5, 2], [6, 2], [7, 2], [9, 2]]) for (let s = 0; s < 20; s++) {
-    const g = gimmickGame({ ammoBox: true }, 4, size, 'bx' + s);
-    assert.equal(g.boxes.length, count);
-    const used = occupiedCells(g);
-    assert.ok(g.boxes.every(b => !used.has(key(b))), `size ${size} seed ${s}`);
-    assert.equal(new Set(g.boxes.map(key)).size, count);
-  }
-});
-
-test('たまボックス: walking over a box gives 2 たま (up to 3), and the box moves somewhere else', () => {
-  for (const [ammo, gain] of [[0, 2], [2, 1]]) {
-    const g = makeGame([{ pos: { x: 0, y: 0 }, ammo }, { pos: { x: 4, y: 4 } }], 5);
-    g.gimmicks.ammoBox = true;
-    g.boxes = [{ x: 1, y: 0 }, { x: 4, y: 0 }];
-    const prev = positions(g);
-    g.applyMoves(new Map([['p0', { dir: 'right', dist: 2 }]]));
-    const { boxPickups, boxSpawned } = g.collectBoxes(prev);
-    assert.deepEqual(boxPickups.map(k => [k.id, k.pos.x, k.pos.y, k.gain]), [['p0', 1, 0, gain]]);
-    assert.equal(g.players.get('p0').ammo, ammo + gain);
-    assert.equal(g.boxes.length, 2);
-    assert.equal(boxSpawned.length, 1);
-    assert.deepEqual(g.boxes[0], { x: 4, y: 0 });
-    const used = new Set([...occupiedCells(g), '1,0', '4,0']);
-    assert.ok(!used.has(key(boxSpawned[0])), JSON.stringify(g.boxes));
-  }
-  // たまが いっぱいの人は ひろわない（ボックスは のこる）
-  const g = makeGame([{ pos: { x: 0, y: 0 }, ammo: 3 }, { pos: { x: 4, y: 4 } }], 5);
-  g.gimmicks.ammoBox = true;
-  g.boxes = [{ x: 1, y: 0 }, { x: 4, y: 0 }];
-  const prev = positions(g);
-  g.applyMoves(new Map([['p0', { dir: 'right', dist: 2 }]]));
-  assert.deepEqual(g.collectBoxes(prev).boxPickups, []);
-  assert.deepEqual(g.boxes, [{ x: 1, y: 0 }, { x: 4, y: 0 }]);
-});
-
-// レビューで見つかったこと：たまボックスの上に とどまった（または せきがえで 乗った）人は、たまに 空きがあっても ひろえなかった
-test('たまボックス: a piece that stays on a box takes it when it has room for たま', () => {
-  const g = makeGame([{ pos: { x: 1, y: 0 }, ammo: 1 }, { pos: { x: 4, y: 4 } }], 5);
-  g.gimmicks.ammoBox = true;
-  g.boxes = [{ x: 1, y: 0 }, { x: 4, y: 0 }];
-  const prev = positions(g);
-  g.applyMoves(new Map());
-  const { boxPickups } = g.collectBoxes(prev);
-  assert.deepEqual(boxPickups.map(k => [k.id, k.pos.x, k.pos.y, k.gain]), [['p0', 1, 0, 2]]);
-  assert.equal(g.players.get('p0').ammo, 3);
-  assert.ok(!g.boxes.some(b => b.x === 1 && b.y === 0));
-});
-
 test('ハプニング: every third turn except the final one, only when turned on', () => {
   for (const [maxTurns, want] of [[6, [2]], [8, [2, 5]], [12, [2, 5, 8]]]) {
     const g = gimmickGame({ happening: true }, 2, 5, 'hp', maxTurns);
