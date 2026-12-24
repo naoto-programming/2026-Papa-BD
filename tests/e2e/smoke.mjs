@@ -762,7 +762,7 @@ const scenarios = {
     for (const s of seen.spurt) {
       const b = s.btns;
       assert(s.ammo === '●○○', `テストの前提が崩れた: たまが 1こ ではない (${s.ammo})`);
-      const want = { charge: 'たま +2', shoot: 'あてたら ⭐3 たま+1', guard: 'ふせいだら たま+1' };
+      const want = { charge: 'たま +2', shoot: 'あてたら ⭐2 たま+1', guard: 'ふせいだら たま+1' };
       for (const [action, note] of Object.entries(want)) {
         assert(b[action].powered && b[action].enabled && b[action].note === note, `スパートの ${action} が パワーアップしていない: ${JSON.stringify(b[action])}`);
       }
@@ -776,7 +776,7 @@ const scenarios = {
   },
 
   // たまが 2こ のときは ためても +1 しか ふえない（上限 3）。スパートでも 「たま +2」🔥 と うそを 書かない。
-  // ほかの わざは ちゃんと パワーアップしたまま（うつ・つらぬく・はねかえす は あてたら ⭐3（うつは たま+1 も）、まもるは ふせいだら たま+1）
+  // ほかの わざは ちゃんと パワーアップしたまま（うつ・つらぬく・はねかえす は あてたら ⭐2（うつは たま+1 も）、まもるは ふせいだら たま+1）
   async spurtChargeAtTwoAmmo(page) {
     await ammoOneEachTurn(page, 2);
     await setup(page, { names: ['あか', 'あお'], mapSize: 5, maxTurns: 6 });
@@ -801,7 +801,7 @@ const scenarios = {
       assert(s.ammo === '●●○', `テストの前提が崩れた: たまが 2こ ではない (${s.ammo})`);
       assert(b.charge.enabled && !b.charge.powered && b.charge.note === 'たま +1', `たま 2こ なのに ためるが「+2」と書いている: ${JSON.stringify(b.charge)}`);
       for (const action of ['shoot', 'pierce', 'reflect']) {
-        const note = action === 'shoot' ? 'あてたら ⭐3 たま+1' : 'あてたら ⭐3';
+        const note = action === 'shoot' ? 'あてたら ⭐2 たま+1' : 'あてたら ⭐2';
         assert(b[action].enabled && b[action].powered && b[action].note === note, `${action} が パワーアップしていない: ${JSON.stringify(b[action])}`);
       }
       assert(b.guard.powered && b.guard.note === 'ふせいだら たま+1', `まもる が パワーアップしていない: ${JSON.stringify(b.guard)}`);
@@ -900,7 +900,7 @@ const scenarios = {
     if (process.env.SCRATCH) await page.screenshot({ path: `${process.env.SCRATCH}/power-card-phone.png` });
     assert(card, 'カードが すぐに消えた');
     assert(card.head.includes('わざ パワーアップ'), `カードの見出しがちがう: ${card.head}`);
-    assert(JSON.stringify(card.notes) === JSON.stringify(['たま +2', 'あてたら ⭐3 たま+1', 'あてたら ⭐3', 'ふせいだら たま+1', 'あてたら ⭐3']), `カードの わざがちがう: ${card.notes.join(' / ')}`);
+    assert(JSON.stringify(card.notes) === JSON.stringify(['たま +2', 'あてたら ⭐2 たま+1', 'あてたら ⭐2', 'ふせいだら たま+1', 'あてたら ⭐2']), `カードの わざがちがう: ${card.notes.join(' / ')}`);
     assert(card.names.join(',') === 'ためる,うつ,つらぬく,まもる,はねかえす', `カードの わざの ならびが ちがう: ${card.names.join(',')}`);
     assert(card.tilesInside, 'カードの わざが カードから はみ出している');
     assert(card.wordsWhole, `カードの ことばが とちゅうで おれている: ${card.broken.join(' / ')}`);
@@ -914,7 +914,7 @@ const scenarios = {
     const hold = await page.evaluate(() => Stage.TIMES.spurt.hold);
     assert(power.t - spurt.t >= hold - 50 && power.t - spurt.t <= hold + 400, `カードが ラストスパートの帯のあとに出ていない (${Math.round(power.t - spurt.t)}ms)`);
     const text = await logText(page);
-    assert(text.includes('わざ パワーアップ！') && text.includes('うつ あてたら ⭐3 たま+1') && text.includes('つらぬく あてたら ⭐3') && text.includes('まもる ふせいだら たま+1'), 'ログに パワーアップが書かれていない');
+    assert(text.includes('わざ パワーアップ！') && text.includes('うつ あてたら ⭐2 たま+1') && text.includes('つらぬく あてたら ⭐2') && text.includes('まもる ふせいだら たま+1'), 'ログに パワーアップが書かれていない');
     assert(!text.includes('2ばい'), 'ログに ⭐2ばい が のこっている');
   },
 
@@ -1460,7 +1460,7 @@ const scenarios = {
         if (ammo !== '●●○' || (piercedTurn && piercedTurn !== await turnNow(page))) { await page.locator('.action-btn[data-action=charge]').click({ timeout: 1500 }).catch(() => {}); continue; }
         if (who === 'あか') {
           const pNote = await pierce.locator('.action-note').innerText();
-          assert(await pierce.isEnabled() && (pNote === 'たま 2こ' || pNote === 'あてたら ⭐3'), `たま 2こ なのに つらぬく が押せない (${pNote})`);
+          assert(await pierce.isEnabled() && (pNote === 'たま 2こ' || pNote === 'あてたら ⭐2'), `たま 2こ なのに つらぬく が押せない (${pNote})`);
           await pierce.click({ timeout: 1500 });
           await sleep(200);
           if (await targetPadShown(page)) { await sleep(450); await page.locator('.target-btn').first().click({ timeout: 1000 }); }
