@@ -392,7 +392,7 @@
   .gimmick-switch{flex-shrink:0;min-width:46px;text-align:center;font-size:13px;font-weight:900;padding:4px 8px;border-radius:999px;background:#2a2a3a;color:#999}
   .gimmick-toggle[aria-pressed=true] .gimmick-switch{background:#2ed573;color:#0a1a10}
 
-  /* ボーナス⭐はっぴょう */
+  /* しょうごう はっぴょう（さいごの 賞） */
   #bonus-stage.hidden,#final-stage.hidden{display:none}
   /* カードが くるっと回って出てくる。中身は順番に ぽん */
   #bonus-stage{perspective:900px}
@@ -408,6 +408,7 @@
   .bonus-winners{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:12px}
   .bonus-winner{font-size:22px;font-weight:900;color:#fff;padding:4px 14px;border-radius:999px;border:3px solid #fff;animation:chip-in .4s cubic-bezier(.34,1.56,.64,1) both;animation-delay:calc(.4s + var(--i,0) * .1s)}
   .bonus-plus{font-size:28px;font-weight:900;color:#feca57;margin-top:10px;animation:plus-in .5s .6s cubic-bezier(.34,1.56,.64,1) both}
+  .bonus-plus.title-only{font-size:22px;color:#48dbfb}
   @keyframes emoji-in{0%{transform:scale(0) rotate(-200deg)}100%{transform:none}}
   @keyframes chip-in{0%{transform:translateY(20px) scale(.5);opacity:0}100%{transform:none;opacity:1}}
   @keyframes plus-in{0%{transform:scale(0);opacity:0}100%{transform:none;opacity:1}}
@@ -681,7 +682,8 @@
         <li>🔥 さいごの 2ターンは ラストスパート！ みんな だれかと たいけつ。わざも パワーアップ：
           <ul id="rules-power" class="rules-power"></ul>
         </li>
-        <li>おわったら ボーナス⭐の はっぴょうが あるよ。</li>
+        <li>👥 3人で ならぶ ときの まんなか（2人と むきあう 人）は、まだ まんなかに なっていない 人から。おなじなら ⭐が すくない 人。</li>
+        <li>おわったら しょうごうの はっぴょう！ しょうごうでは ⭐は ふえないよ。しあいで あつめた ⭐で しょうぶ。</li>
         <li>🎛️ ギミック（はじめの がめんで オンに したときだけ）：
           <ul id="rules-gimmicks" class="rules-gimmicks"></ul>
         </li>
@@ -694,7 +696,7 @@
 <div id="result-overlay" class="overlay hidden">
   <div class="modal">
     <div id="bonus-stage" class="hidden">
-      <h2>🎉 ボーナス⭐はっぴょう！</h2>
+      <h2>🎉 しょうごう はっぴょう！</h2>
       <div id="bonus-card"></div>
       <button id="bonus-next-btn" type="button">つぎへ</button>
     </div>

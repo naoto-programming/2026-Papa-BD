@@ -798,7 +798,7 @@ class GameApp {
     if (big) this.log(big, 'system');
   }
 
-  // 試合終了: ボーナス⭐を配り、1つずつ発表してから順位を出す
+  // 試合終了: さいごの 賞（称号。でか⭐ だけ ⭐+3）を 1つずつ発表してから順位を出す
   showResults() {
     this.inGame = false;
     this.renderer.focusId = null;
@@ -845,7 +845,7 @@ class GameApp {
         el('div', 'bonus-title', a.title),
         el('div', 'bonus-desc', Stage.awardDesc(a)),
         winners,
-        el('div', 'bonus-plus', Stage.awardPlus(a)), // 賞ごとの ⭐（でか⭐ は +3）
+        el('div', a.points > 0 ? 'bonus-plus' : 'bonus-plus title-only', Stage.awardPlus(a)), // 賞ごとの ⭐（でか⭐ は +3。ほかは 称号だけ）
       );
       // カードの出てくるアニメーションをやり直す
       card.style.animation = 'none';

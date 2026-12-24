@@ -174,7 +174,7 @@ class Stage {
     return [head, what];
   }
 
-  // ---------- けっかの ログ・ボーナス⭐・けっか画面（2026-12-23。DOM を使わない。テストあり） ----------
+  // ---------- けっかの ログ・さいごの 賞・けっか画面（2026-12-23。DOM を使わない。テストあり） ----------
 
   // 当たり 1つぶんの ログ（[{ type, text }]。type は ログの色）。h は result.hits の1つ、nameOf は id → 名前。
   // つらぬく（h.pierce）・まもりを わった（h.brokeGuard）・1いボーナス（h.bounty。h.points の なかみ）・
@@ -261,8 +261,12 @@ class Stage {
   // だれとも ならんでいない人が みんなの前で えらぶときの お知らせ
   static calmHint(names) { return `${names.join('・')} は だれとも ならんでいない！ ためる？ ⭐に かえる？`; }
 
-  // ボーナス⭐はっぴょうの もらえる ⭐（賞ごとの points。でか⭐ は +3）
-  static awardPlus(a) { return `⭐+${Number.isFinite(a.points) ? a.points : 1}`; }
+  // しあいの さいごの 賞で もらえる ⭐（賞ごとの points。でか⭐ は +3）。⭐ の ない 賞（2026-12-24 から うちまくり・
+  // まもり名人・ドンマイ は 称号だけ）は「しょうごう ゲット！」
+  static awardPlus(a) {
+    const n = Number.isFinite(a.points) ? a.points : 1;
+    return n > 0 ? `⭐+${n}` : 'しょうごう ゲット！';
+  }
 
   // 賞の せつめい。かぞえた賞は 回数も（でか⭐ の value は ⭐ の数なので 書かない）
   static awardDesc(a) { return a.key === 'bigStar' ? a.desc : `${a.desc}（${a.value}かい）`; }

@@ -1585,7 +1585,8 @@ const scenarios = {
     assert(lines.includes(`[T${seen.turn}] ${seen.name}: ためる`), `時間切れで ためるに ならない: ${lines.join(' / ')}`);
   },
 
-  // ギミック「でか⭐」：さいごに もっていた人は ボーナス⭐はっぴょうで ⭐+3（ほかの 賞は ⭐+1）。当たりが あれば ログに でか⭐の ゲット
+  // ギミック「でか⭐」：さいごに もっていた人は しょうごう はっぴょうで ⭐+3（ほかの 賞は 称号だけで ⭐ は ふえない。2026-12-24）。
+  // 当たりが あれば ログに でか⭐の ゲット
   async bigStarBonus(page) {
     await page.addInitScript(() => {
       document.addEventListener('DOMContentLoaded', () => {
@@ -1635,12 +1636,12 @@ const scenarios = {
     const big = cards.find((c) => c.title === 'でか⭐');
     assert(big, `でか⭐の 賞が 出ない: ${cards.map((c) => c.title).join(',')}`);
     assert(big.plus === '⭐+3' && big.winners.join(',') === holder && big.desc === 'さいごに でか⭐を もっていた', `でか⭐の 賞が ちがう: ${JSON.stringify(big)}（もっていた人 ${holder}）`);
-    assert(cards.filter((c) => c !== big).every((c) => c.plus === '⭐+1' && /（\d+かい）$/.test(c.desc)), `ほかの 賞が ⭐+1 ではない: ${JSON.stringify(cards)}`);
+    assert(cards.filter((c) => c !== big).every((c) => c.plus === 'しょうごう ゲット！' && /（\d+かい）$/.test(c.desc)), `ほかの 賞が 称号だけ ではない: ${JSON.stringify(cards)}`);
     // さいごの ⭐ = 発表の前 + もらった賞の ⭐
     const before = await page.evaluate(() => window.__before);
     const rows = await page.locator('.result-row').evaluateAll((els) => Object.fromEntries(els.map((e) => [e.querySelector('.result-player').textContent, Number(e.querySelector('.result-score').textContent.replace('⭐', ''))])));
     for (const [name, score] of Object.entries(rows)) {
-      const plus = cards.filter((c) => c.winners.includes(name)).reduce((n, c) => n + Number(c.plus.replace('⭐+', '')), 0);
+      const plus = cards.filter((c) => c.winners.includes(name) && c.plus.startsWith('⭐+')).reduce((n, c) => n + Number(c.plus.replace('⭐+', '')), 0);
       assert(score === before[name] + plus, `${name} の ⭐ が ちがう: ${before[name]} + ${plus} ≠ ${score}`);
     }
     const text = await logText(page);

@@ -544,3 +544,19 @@ test('rules: the 1い bonus is for a player who is not 1い', () => {
   assert.ok(line, 'the rules mention the 1い bonus');
   assert.match(line, /1いじゃない 人が/);
 });
+
+// ---------- みんなが 公平に（2026-12-24）：さいごの 賞は 称号だけ ----------
+test('awardPlus: a title-only award (no ⭐) says so instead of ⭐+0', () => {
+  assert.equal(Stage.awardPlus({ key: 'shots', points: 0 }), 'しょうごう ゲット！');
+  assert.equal(Stage.awardPlus({ key: 'bigStar', points: 3 }), '⭐+3');
+});
+
+test('rules and result screen: the closing awards are titles and do not add ⭐', () => {
+  const html = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'index.html'), 'utf8');
+  assert.ok(!html.includes('ボーナス⭐'), 'no ボーナス⭐ wording is left');
+  const line = html.split('\n').find((l) => l.includes('しょうごうの はっぴょう'));
+  assert.ok(line && line.includes('⭐は ふえない'), 'the rules say the titles add no ⭐');
+  assert.match(html, /<h2>🎉 しょうごう はっぴょう！<\/h2>/);
+  const mid = html.split('\n').find((l) => l.includes('まんなか'));
+  assert.ok(mid && mid.includes('⭐が すくない'), 'the rules explain who stands in the middle of a three');
+});
