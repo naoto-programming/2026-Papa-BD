@@ -192,6 +192,17 @@ test('two normal shots still cancel each other, even with つらぬく in the sa
   assert.deepEqual(r.hits.map(h => [h.kind, h.shooterId, h.targetId, h.step]), [['hit', 'p2', 'p3', 4]]);
 });
 
+// レビューで 見つかったこと：すれちがいで のこった うつ が、おなじ ステップに ほかの うつ と ぶつかって きえても、
+// すれちがいの 記録には「そのまま とぶ」（through）と のこっていた
+test('a normal shot that survives つらぬく but then meets another normal shot in the same step is not listed as flying on', () => {
+  // p0 の うつ と p1 の つらぬく が 2ステップめに すれちがう（つらぬく だけ くだける）。のこった うつ は (2,3) で p2 の うつ と ぶつかる
+  const g = makeGame([{ pos: { x: 0, y: 3 }, ammo: 1 }, { pos: { x: 3, y: 3 }, ammo: 2 }, { pos: { x: 2, y: 1 }, ammo: 1 }]);
+  const r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' }, p1: { type: 'pierce', direction: 'left' }, p2: { type: 'shoot', direction: 'down' } }));
+  assert.deepEqual(r.clashes.map(c => [c.x, c.y, c.step, c.through]), [[1.5, 3, 2, []], [2, 3, 2, []]]);
+  assert.equal(r.hits.length, 0);
+  assert.ok(r.bulletTrails.every(t => t.end === 'clash'));
+});
+
 test('つらぬく and つらぬく meet head-on and both burst', () => {
   const g = makeGame([{ pos: { x: 0, y: 3 }, ammo: 2 }, { pos: { x: 3, y: 3 }, ammo: 2 }]);
   const r = g.resolveTurn(act({ p0: { type: 'pierce', direction: 'right' }, p1: { type: 'pierce', direction: 'left' } }));

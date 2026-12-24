@@ -241,6 +241,9 @@ class TurnResolver {
         for (const b of list) if (!through.includes(b)) { finish(b, 'clash'); done.add(b); }
         result.clashes.push({ ...list[0].pos, step, through: through.map(b => b.bulletId) });
       }
+      // すれ違いで のこった ふつうの弾も、おなじ ステップに ほかの ふつうの弾と ぶつかって きえたら through から はずす
+      const gone = new Set([...done].map(b => b.bulletId));
+      for (const c of result.clashes) if (c.step === step) c.through = c.through.filter(id => !gone.has(id));
       // 4. プレイヤーのいるマス
       // 同じ ステップに 着いた 弾は つらぬく から（さきに まもるを わるので、いっしょに 着いた 弾も 当たる）
       for (const b of [...active].sort((x, y) => y.pierce - x.pierce)) {
