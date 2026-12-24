@@ -556,7 +556,7 @@ test('spurt guard: a block shows たま +1 beside the blocker (no ⭐), and the 
   }
 });
 
-test('spurt charge: a double charge with +2, and a bigger +3⭐ for a hit', () => {
+test('spurt charge: a double charge with +2, and a bigger +2⭐ for a hit', () => {
   const { g, result } = duelAt(6, { type: 'charge' }, 0);
   const r = bareRenderer(g);
   r.playResolution(result);
@@ -567,8 +567,8 @@ test('spurt charge: a double charge with +2, and a bigger +3⭐ for a hit', () =
     assert.ok(plus, '+2 over the charger');
     assert.deepEqual(plus.pos, g.players.get('p1').pos);
     r.update(hitAt(r) + GameRenderer.HITSTOP_MS.hit + 20);
-    const pts = r.effects.find(e => e.type === 'points' && e.text === '+3⭐');
-    assert.ok(pts && pts.big, 'big +3⭐');
+    const pts = r.effects.find(e => e.type === 'points' && e.text === '+2⭐');
+    assert.ok(pts && pts.big, 'big +2⭐');
     assert.equal(r.resolution.spurt, true);
   } finally { r.cancel('resolution'); }
   // ふつうのターンは +テキストなし

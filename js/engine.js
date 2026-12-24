@@ -22,9 +22,12 @@ const BOUNTY_POINTS = 1;
 // 最後のこのターン数は ラストスパート（2ターンとも 全員が だれかと 向かい合う）
 const LAST_SPURT_TURNS = 2;
 // ラストスパートの わざ パワーアップ（2026-12-20 ユーザーの希望「それぞれの選択肢が強化されるように」）
-// ためる たま+2 / うつ・つらぬく・はねかえす 当てたら ⭐3 / まもる ふせいだら たま+1
+// ためる たま+2 / うつ・つらぬく・はねかえす 当てたら ⭐2 / まもる ふせいだら たま+1
 // （2026-12-23 ふせいだら ⭐+1・はねかえす たま1こ を やめた。1位が まもるだけで 逃げきれたため）
-const SPURT_BONUS = { chargeGain: 2, hitPoints: 3, guardAmmo: 1 };
+// （2026-12-24「みんなが公平に」で 当たり ⭐3 → ⭐2。⭐3 だと さいごの 1回の 当たり（1いに 4）が ふだんの 差（1〜2）より
+// ずっと 大きく、スパート前に 2つ リードしていても 2人で 50% しか 勝てなかった。⭐2 で 1つ リード 74%・2つ 71%（2人）、
+// 52%・65%（4人）。1いが まもりきる 作戦や ほかの くせの 作戦は ふつうの CPU に 勝ちこさない）
+const SPURT_BONUS = { chargeGain: 2, hitPoints: 2, guardAmmo: 1 };
 // まもるを続けて使える最大ターン数（3ターン目は使えない）
 const MAX_GUARD_STREAK = 2;
 // 次のターンに向かい合う（誰かと一直線に並ぶ）確率。ひとりひとり、自分が「何ターン続けて向かい合ったか」が添字
@@ -58,7 +61,10 @@ const HAPPENINGS = [
 const BIG_STAR_POINTS = 3;   // でか⭐ を さいごに もっていた人の ⭐
 const HAPPENING_EVERY = 3;   // ハプニングは このターンごと（さいごのターンは のぞく）
 const COMEBACK_POINTS = 2;   // ぎゃくてん チャンスの ⭐
-// ボーナス⭐発表の賞（同点は全員、数が0の賞は出さない）。どれも ⭐+1
+// 試合の さいごの 賞（同点は全員、数が0の賞は出さない）。どれも 称号だけで ⭐ は ふえない（AWARD_POINTS）
+// （2026-12-24「みんなが公平に」。⭐+1 だと 賞の ⭐ が ふつうの 6ターンより 多く（2人で 3.4 と 2.5）、
+// 当てられた人や まもってばかりの人が 1位に なった。3人以上で 25〜34% の 試合で 賞が 1位を かえた）
+const AWARD_POINTS = 0;
 const BONUS_AWARDS = [
   { key: 'shots', stat: 'shotCount', emoji: '🔫', title: 'うちまくり賞', desc: 'いちばん たくさん うった' },
   { key: 'blocks', stat: 'blockCount', emoji: '🛡️', title: 'まもり名人賞', desc: 'いちばん たくさん たまを ふせいだ' },
@@ -76,6 +82,8 @@ const CPU_NOISE = { easy: 0.5, normal: 0.2, hard: 0 };
 // （たま 2こ 未満）には、まもるの この わりあいを うつ（なければ つらぬく）に まわす。当たり 0.14〜0.19、まもる 42% → 31%。
 // はねかえせる相手と スパートでは まわさない（0.5 を どこでも まわすと、2人で「いつも はねかえす」52%、「1いなら まもりきり」56% に なった）。
 // つよい は まわさない（でたらめを まぜないので、「まもれるなら まもる」くせの人に 52% 負けた）
+// （2026-12-24 乱数を なおして はかりなおし：まわさないと まもる 43%・当たり 0.10〜0.13、まわすと 31%・0.12〜0.17。
+// どちらでも くせの 作戦は ふつうの CPU に 勝ちこさないので、まわす ほうに）
 const CPU_PRESS = { easy: 0.5, normal: 0.5, hard: 0 };
 // まぜかたを 解く くりかえしの 回数
 const CPU_SOLVE_STEPS = 300;
@@ -83,14 +91,24 @@ const CPU_ACTIONS = ['charge', 'shoot', 'pierce', 'guard', 'reflect'];
 
 // ==================== シード付き乱数 ====================
 class SeededRandom {
+  // 文字列の たねを よく まぜて（xmur3）、mulberry32 で 0〜1 の 数を 出す。
+  // まえの しくみ（かんたんな ハッシュ ＋ かけざんだけの 乱数）は、末尾だけ ちがう たね（…_p0 と …_p1）の 出力の ずれが
+  // いつも 同じ（0.4587）に なり、CPU どうしの えらびかたが つながっていた（2026-12-24「みんなが公平に」）
   constructor(seed) {
-    let h = 0;
-    for (let i = 0; i < seed.length; i++) h = ((h << 5) - h) + seed.charCodeAt(i), h = h & h;
-    this.seed = Math.abs(h) || 1;
-    // 末尾だけ違うシード（例: ...p1 と ...p2）は最初の数回の出力がほぼ同じになるので捨てる
-    for (let i = 0; i < 3; i++) this.next();
+    const str = String(seed);
+    let h = 1779033703 ^ str.length;
+    for (let i = 0; i < str.length; i++) { h = Math.imul(h ^ str.charCodeAt(i), 3432918353); h = (h << 13) | (h >>> 19); }
+    h = Math.imul(h ^ (h >>> 16), 2246822507);
+    h = Math.imul(h ^ (h >>> 13), 3266489909);
+    this.state = (h ^ (h >>> 16)) >>> 0;
   }
-  next() { this.seed = (this.seed * 16807) % 2147483647; return (this.seed - 1) / 2147483646; }
+  next() {
+    this.state = (this.state + 0x6D2B79F5) | 0;
+    let t = this.state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  }
   pick(arr) { return arr[Math.floor(this.next() * arr.length)]; }
   shuffle(arr) {
     const r = [...arr];
@@ -356,7 +374,7 @@ class GameManager {
       const id = `p${i}`;
       this.players.set(id, {
         id, name: def.name, isCPU: !!def.isCPU, pos: shuffled[i], ammo: START_AMMO, score: 0, isAlive: true,
-        hitCount: 0, shotCount: 0, landedCount: 0, blockCount: 0, gatherCount: 0, guardStreak: 0, faceCount: 0, faceStreak: 0,
+        hitCount: 0, shotCount: 0, landedCount: 0, blockCount: 0, gatherCount: 0, guardStreak: 0, faceCount: 0, faceStreak: 0, hubCount: 0,
       });
     });
     this.gimmicks = GameManager.gimmicksFrom(options.gimmicks);
@@ -409,7 +427,7 @@ class GameManager {
     }
     return { key };
   }
-  // ボーナス⭐発表の賞と、もらう人。points は もらう ⭐ の数。
+  // さいごの 賞と、もらう人。points は もらう ⭐ の数（称号だけの 賞は AWARD_POINTS = 0）。
   // ギミック「でか⭐」がオンなら、さいごに でか⭐ を もっている人の 賞（⭐+BIG_STAR_POINTS）を さいごに
   getBonusAwards() {
     const ps = [...this.players.values()];
@@ -417,7 +435,7 @@ class GameManager {
     for (const d of BONUS_AWARDS) {
       const value = Math.max(0, ...ps.map(p => p[d.stat]));
       if (value === 0) continue;
-      awards.push({ key: d.key, emoji: d.emoji, title: d.title, desc: d.desc, value, points: 1, winners: ps.filter(p => p[d.stat] === value).map(p => p.id) });
+      awards.push({ key: d.key, emoji: d.emoji, title: d.title, desc: d.desc, value, points: AWARD_POINTS, winners: ps.filter(p => p[d.stat] === value).map(p => p.id) });
     }
     if (this.gimmicks.bigStar && this.players.has(this.bigStarHolder)) {
       awards.push({ key: 'bigStar', emoji: '🌟', title: 'でか⭐', desc: 'さいごに でか⭐を もっていた', value: BIG_STAR_POINTS, points: BIG_STAR_POINTS, winners: [this.bigStarHolder] });
@@ -436,9 +454,11 @@ class GameManager {
     // ひとりひとりが 向かい合ったターンの数（全員が同じくらいに）と 何ターン続いたか（次に向かい合う確率）、
     // 向かい合った組の回数（いろいろな人と戦うように）。どれも computeAutoMoves が使う
     for (const p of this.players.values()) {
-      const inLine = this.getAlignedOpponents(p.id).length > 0;
+      const facing = this.getAlignedOpponents(p.id).length;
+      const inLine = facing > 0;
       p.faceStreak = inLine ? (p.faceStreak || 0) + 1 : 0;
       if (inLine) p.faceCount = (p.faceCount || 0) + 1;
+      if (facing >= 2) p.hubCount = (p.hubCount || 0) + 1; // 2人 いじょうと 向かい合った（3人組の まんなか）
     }
     for (const [a, b] of this.getShowdownPairs()) this.pairCounts.set(`${a}|${b}`, this.pairCount(a, b) + 1);
     return moved;
@@ -585,7 +605,8 @@ class GameManager {
     return this.polishPlan(this.fairestPlan(good, wants), wants, keep).moves;
   }
   // 全員が だれかと 並び、向かい合う 組が「まだ あまり 向かい合っていない 組」になる 移動の 案（{ moves, after } の 一覧）。
-  // 組み方（2人の 組と、まんなかの 1人が 2人と 向かい合う 3人組）を、fairestPlan と おなじ ものさし（のべ人数の差 → 組の回数）で
+  // 組み方（2人の 組と、まんなかの 1人が 2人と 向かい合う 3人組）を、fairestPlan と おなじ ものさし（のべ人数の差 → まんなかの 回数の 差 →
+  // まんなかの人の ⭐ → 組の回数）で
   // ならべ、よい順に 盤の上で 作れるか さがす（LINEUP_KEEP こ 見つかるまで）。組どうしは 行も 列も かさならない
   lineUpPlans(rng) {
     const ids = [...this.players.keys()].sort();
@@ -611,10 +632,11 @@ class GameManager {
       const next = new Map(met);
       let again = 0;
       for (const [a, b] of pairsOf(groups)) { next.set(a, next.get(a) + 1); next.set(b, next.get(b) + 1); again += 2 * this.pairCount(a, b) + 1; }
-      return [Math.max(...next.values()) - Math.min(...next.values()), again];
+      const { hubGap, hubScore } = this.hubCost(new Set(groups.filter(g => g.hub).map(g => g.hub)));
+      return [Math.max(...next.values()) - Math.min(...next.values()), hubGap, hubScore, again];
     };
     const ranked = rng.shuffle(shapes).map(g => ({ g, cost: costOf(g) }))
-      .sort((x, y) => x.cost[0] - y.cost[0] || x.cost[1] - y.cost[1]);
+      .sort((x, y) => x.cost[0] - y.cost[0] || x.cost[1] - y.cost[1] || x.cost[2] - y.cost[2] || x.cost[3] - y.cost[3]);
     // ふつうの 移動（LINEUP_MAX_DIST マスまで）で 作れなければ、まっすぐ 遠くまで 走って 作る（広い盤で はなれているとき）
     const near = new Map(ids.map(id => [id, rng.shuffle(this.reachableCells(id, LINEUP_MAX_DIST))]));
     const far = new Map(ids.map(id => [id, rng.shuffle(this.reachableCells(id, this.mapSize))]));
@@ -733,10 +755,13 @@ class GameManager {
   //    （2026-12-24 ユーザーの希望「向かい合う回数を同じにして」で いちばん前に。全員 並ぶか だれも 並ばないか）
   // 2. 向かい合いたいか どうかが かなう 人間の数 → 3. かなう CPU の数
   // 4. 向かい合った 相手の のべ人数（いままでの 組の回数の 合計）の 差が 小さいもの
-  // 5. まだ あまり 向かい合っていない組で 向かい合うもの（組ごとに 2×回数+1 の 合計が 小さい。組が 少ない ほうが 1対1 に なる）
+  // 5. 2人と 向かい合う「まんなか」に なった 回数の 差が 小さいもの → 6. まんなかの人の ⭐ が 少ないもの
+  //    （2026-12-24「みんなが公平に」。さいごの ターンの まんなかは よく 勝つ（5人で 25%、ほかは 17〜20%）ので、
+  //    まだ まんなかに なっていない人、同じなら ⭐ が 少ない人に）
+  // 7. まだ あまり 向かい合っていない組で 向かい合うもの（組ごとに 2×回数+1 の 合計が 小さい。組が 少ない ほうが 1対1 に なる）
   //    （2026-12-20「できるだけ色々な人と戦うように」、2026-12-24「できるだけ様々な人と戦うように」）
-  // 6. 遠くまで（LINEUP_MAX_DIST マスより 先まで）走る人が 少ないもの
-  // 7. 駒が散らばるもの（spreadScore）。それも同じなら先のもの
+  // 8. 遠くまで（LINEUP_MAX_DIST マスより 先まで）走る人が 少ないもの
+  // 9. 駒が散らばるもの（spreadScore）。それも同じなら先のもの
   fairestPlan(plans, wants) {
     const counts = new Map([...this.players].map(([id, p]) => [id, p.faceCount || 0]));
     const ids = [...this.players.keys()];
@@ -757,7 +782,9 @@ class GameManager {
       const gap = (vals) => Math.max(...vals) - Math.min(...vals);
       let dash = 0;
       for (const [id, p] of after) { const o = this.players.get(id).pos; if (Math.abs(p.pos.x - o.x) + Math.abs(p.pos.y - o.y) > LINEUP_MAX_DIST) dash++; }
-      return [-gap(next), humans, cpus, -gap([...metNext.values()]), -again, -dash, this.spreadScore(after)];
+      const hubs = new Set([...after.keys()].filter(id => this.getAlignedOpponents(id, after).length >= 2));
+      const { hubGap, hubScore } = this.hubCost(hubs);
+      return [-gap(next), humans, cpus, -gap([...metNext.values()]), -hubGap, -hubScore, -again, -dash, this.spreadScore(after)];
     };
     let best = plans[0], bestKey = null;
     for (const pl of plans) {
@@ -765,6 +792,13 @@ class GameManager {
       if (!bestKey || GameManager.keyBeats(k, bestKey)) { best = pl; bestKey = k; }
     }
     return best;
+  }
+  // hubs（このターン まんなかに なる人）の ものさし：hubGap は そのあとの まんなかの 回数の 差、hubScore は まんなかの人の ⭐ の 合計
+  hubCost(hubs) {
+    const next = [...this.players].map(([id, p]) => (p.hubCount || 0) + (hubs.has(id) ? 1 : 0));
+    let hubScore = 0;
+    for (const id of hubs) hubScore += this.players.get(id).score;
+    return { hubGap: Math.max(...next) - Math.min(...next), hubScore };
   }
   // a が b より よいか（前から順に くらべる）
   static keyBeats(a, b) {
@@ -1004,7 +1038,8 @@ class GameManager {
     if (mine.length === 0) return { type: 'charge' };
     const ctx = this.duelContext();
     let best = null;
-    for (const o of aligned) {
+    // 同じ ねうちの 相手が 何人か いたら、どの人を ねらうかは 乱数で（まえは いつも 上→下→左→右 の さいしょの人）
+    for (const o of rng.shuffle(aligned)) {
       const foe = this.players.get(o.id);
       const theirs = CPU_ACTIONS.filter(t => this.canUse(o.id, t).ok);
       const { mix, value } = GameManager.solveMix(mine.map(x => theirs.map(y => this.duelPayoff(x, y, me, foe, ctx))));

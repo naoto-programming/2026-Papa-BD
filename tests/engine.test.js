@@ -229,12 +229,12 @@ test('つらぬく needs 2 たま; with less it becomes ためる', () => {
   assert.deepEqual(g.normalizeAction('p0', { type: 'pierce', direction: 'right' }), { type: 'pierce', direction: 'right' });
 });
 
-test('last spurt: breaking a guard with つらぬく is worth 3', () => {
+test('last spurt: breaking a guard with つらぬく is worth 2', () => {
   const g = makeGame([{ pos: { x: 0, y: 3 }, ammo: 2 }, { pos: { x: 3, y: 3 } }]);
   g.maxTurns = 8; g.currentTurn = 7;
   const r = g.resolveTurn(act({ p0: { type: 'pierce', direction: 'right' }, p1: { type: 'guard' } }));
-  assert.deepEqual(r.hits.map(h => [h.kind, h.points, !!h.brokeGuard]), [['hit', 3, true]]);
-  assert.equal(g.players.get('p0').score, 3);
+  assert.deepEqual(r.hits.map(h => [h.kind, h.points, !!h.brokeGuard]), [['hit', 2, true]]);
+  assert.equal(g.players.get('p0').score, 2);
 });
 
 // レビューの指摘：わられた まもるが、同じ ターンの ほかの 弾を ふせいでいた（ラストスパートは たま+1 まで もらえた）
@@ -244,7 +244,7 @@ test('a guard broken by つらぬく stops nothing else that turn (no たま for
   const r = g.resolveTurn(act({ p0: { type: 'guard' }, p1: { type: 'pierce', direction: 'right' }, p2: { type: 'shoot', direction: 'left' } }));
   assert.deepEqual(r.hits.map(h => [h.kind, h.shooterId, h.step, !!h.brokeGuard]), [['hit', 'p1', 1, true], ['hit', 'p2', 2, false]]);
   assert.deepEqual([g.players.get('p0').ammo, g.players.get('p0').blockCount, g.players.get('p0').hitCount], [1, 0, 2]);
-  assert.equal(g.players.get('p2').score, 3);
+  assert.equal(g.players.get('p2').score, 2);
 });
 
 test('つらぬく and a normal shot reaching a guard on the same step: the guard breaks and both hit', () => {
@@ -382,18 +382,18 @@ test('no extra star for hitting someone who is not the leader, or when everyone 
   assert.deepEqual(r.leaders, ['p0', 'p1']);
 });
 
-test('the leader bonus counts for はねかえす and つらぬく, adds to the spurt 3, and doubles with ほし 2ばい', () => {
+test('the leader bonus counts for はねかえす and つらぬく, adds to the spurt 2, and doubles with ほし 2ばい', () => {
   // 1いが うった弾を はねかえして 当てた
   let g = makeGame([{ pos: { x: 0, y: 3 } }, { pos: { x: 3, y: 3 }, ammo: 2 }]);
   g.players.get('p0').score = 1;
   let r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' }, p1: { type: 'reflect' } }));
   assert.deepEqual(r.hits.filter(h => h.kind === 'hit').map(h => [h.shooterId, h.points, h.bounty]), [['p1', 2, 1]]);
-  // ラストスパートで 1いの まもるを つらぬく：3+1
+  // ラストスパートで 1いの まもるを つらぬく：2+1
   g = makeGame([{ pos: { x: 0, y: 3 }, ammo: 2 }, { pos: { x: 3, y: 3 } }]);
   g.maxTurns = 8; g.currentTurn = 7;
   g.players.get('p1').score = 5;
   r = g.resolveTurn(act({ p0: { type: 'pierce', direction: 'right' }, p1: { type: 'guard' } }));
-  assert.deepEqual(r.hits.map(h => [h.points, h.bounty, !!h.brokeGuard]), [[4, 1, true]]);
+  assert.deepEqual(r.hits.map(h => [h.points, h.bounty, !!h.brokeGuard]), [[3, 1, true]]);
   // ほし 2ばい：(1+1)×2
   g = makeGame([{ pos: { x: 0, y: 3 } }, { pos: { x: 3, y: 3 } }]);
   g.maxTurns = 8; g.currentTurn = 2;
@@ -473,7 +473,7 @@ test('canUse says why an action cannot be used', () => {
 });
 
 // 2026-12-23 盤の ⭐ を なくしたので、ラストスパートの「⭐2ばい」は なくなり、当てたときの ⭐3 だけが のこる
-test('the last two turns power up the shot: a hit is worth 3, and nothing else is doubled', () => {
+test('the last two turns power up the shot: a hit is worth 2, and nothing else is doubled', () => {
   const g = makeGame([{ pos: { x: 0, y: 3 } }, { pos: { x: 3, y: 3 } }]);
   g.maxTurns = 8;
   g.currentTurn = 5;
@@ -483,15 +483,15 @@ test('the last two turns power up the shot: a hit is worth 3, and nothing else i
   const r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' } }));
   assert.equal(r.multiplier, 1);
   assert.equal(r.spurt, true);
-  assert.equal(r.hits[0].points, 3);
-  assert.equal(g.players.get('p0').score, 3);
+  assert.equal(r.hits[0].points, 2);
+  assert.equal(g.players.get('p0').score, 2);
 });
 
 // ==================== ラストスパートの わざ パワーアップ ====================
 const spurtGame = (specs) => { const g = makeGame(specs); g.maxTurns = 8; g.currentTurn = 6; return g; };
 
 test('SPURT_BONUS lists the power-ups', () => {
-  assert.deepEqual(E.SPURT_BONUS, { chargeGain: 2, hitPoints: 3, guardAmmo: 1 });
+  assert.deepEqual(E.SPURT_BONUS, { chargeGain: 2, hitPoints: 2, guardAmmo: 1 });
 });
 
 test('last spurt: charging gives 2 ammo, up to the maximum', () => {
@@ -501,13 +501,13 @@ test('last spurt: charging gives 2 ammo, up to the maximum', () => {
   assert.deepEqual([r.ammoChanges.get('p0'), r.ammoChanges.get('p1')], [2, 1]);
 });
 
-test('last spurt: a reflected hit is worth 3 as well', () => {
+test('last spurt: a reflected hit is worth 2 as well', () => {
   const g = spurtGame([{ pos: { x: 0, y: 3 } }, { pos: { x: 3, y: 3 }, ammo: 2 }]);
   const r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' }, p1: { type: 'reflect' } }));
   const hit = r.hits.find(h => h.kind === 'hit');
   assert.ok(hit && hit.byReflection);
-  assert.equal(hit.points, 3);
-  assert.equal(g.players.get('p1').score, 3);
+  assert.equal(hit.points, 2);
+  assert.equal(g.players.get('p1').score, 2);
 });
 
 // 2026-12-23 ユーザーの指摘「ラストスパートで 1位は ガードすれば 勝ててしまう」。ふせいだ ⭐ は やめて、たま +1 に
@@ -744,8 +744,9 @@ test('two-player games: never 5 showdown turns in a row before the last spurt, a
   const rate = showdown / turns;
   assert.ok(longest <= 4, `longest run ${longest}`);
   assert.equal(finals, 200);
-  // 50・25・10% のころは 約 0.69。70・45・20% で 約 0.75（4回続いたら休むので 0.8 より上には ならない）
-  assert.ok(rate >= 0.72 && rate <= 0.8, `${showdown}/${turns}`);
+  // くじ 100・70・45・20・0% と さいごの 2ターンで、りろんは 0.794（だれも 並ばない 移動が 作れない ときは 少し 上がる）。
+  // まえの 乱数は ターンごとの くじが つながっていて 約 0.75 に なっていた（2026-12-24 に 乱数を なおした）
+  assert.ok(rate >= 0.76 && rate <= 0.84, `${showdown}/${turns}`);
 });
 
 // ==================== さいごのターンは必ず向かい合う ====================
@@ -876,10 +877,10 @@ test('bonus awards go to the most, share ties and skip zeros', () => {
   set('p1', { shotCount: 3, blockCount: 0, hitCount: 2, score: 1 });
   set('p2', { shotCount: 1, blockCount: 0, hitCount: 0, score: 0 });
   const awards = g.getBonusAwards();
-  assert.deepEqual(awards.map(a => [a.key, a.winners, a.value, a.points]), [['shots', ['p0', 'p1'], 3, 1], ['hits', ['p1'], 2, 1]]);
+  assert.deepEqual(awards.map(a => [a.key, a.winners, a.value, a.points]), [['shots', ['p0', 'p1'], 3, 0], ['hits', ['p1'], 2, 0]]);
   assert.ok(awards.every(a => a.emoji && a.title && a.desc));
   g.applyBonusAwards();
-  assert.deepEqual(['p0', 'p1', 'p2'].map(id => g.players.get(id).score), [6, 3, 0]);
+  assert.deepEqual(['p0', 'p1', 'p2'].map(id => g.players.get(id).score), [5, 1, 0]);
 });
 
 // ==================== 最終レビューの修正 ====================
@@ -1248,9 +1249,9 @@ test('でか⭐: whoever has it at the end gets ⭐+3, shown last among the bonu
   g.players.get('p0').shotCount = 2;
   g.bigStarHolder = 'p2';
   const awards = g.applyBonusAwards();
-  assert.deepEqual(awards.map(a => [a.key, a.winners, a.points]), [['shots', ['p0'], 1], ['bigStar', ['p2'], 3]]);
+  assert.deepEqual(awards.map(a => [a.key, a.winners, a.points]), [['shots', ['p0'], 0], ['bigStar', ['p2'], 3]]);
   assert.ok(awards.every(a => a.emoji && a.title && a.desc));
-  assert.deepEqual(['p0', 'p1', 'p2'].map(id => g.players.get(id).score), [1, 0, 3]);
+  assert.deepEqual(['p0', 'p1', 'p2'].map(id => g.players.get(id).score), [0, 0, 3]);
   assert.equal(E.BIG_STAR_POINTS, 3);
 });
 
@@ -1300,12 +1301,12 @@ test('ハプニング: what each one does', () => {
   assert.deepEqual(r.stars, [{ id: 'p2', points: 2 }]);
   assert.deepEqual([g.players.get('p0').score, g.players.get('p2').score], [2, 2]);
   assert.equal(g.pointMultiplier(), 1, 'the next turn is back to normal');
-  // ラストスパートと かさなると 3×2
+  // ラストスパートと かさなると 2×2
   g.currentTurn = 6;
   g.players.get('p0').ammo = 1;
   g.applyHappening('double');
   r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' } }));
-  assert.equal(r.hits[0].points, 6);
+  assert.equal(r.hits[0].points, 4);
   // たま まんたん：みんな 3こに。ふえた数を返す
   g = gimmickGame({ happening: true }, 3, 6, 'full');
   g.players.get('p0').ammo = 0; g.players.get('p1').ammo = 2; g.players.get('p2').ammo = 3;
@@ -1332,4 +1333,97 @@ test('ハプニング: what each one does', () => {
   assert.deepEqual(d.winners, ['p1', 'p3']);
   assert.equal(d.points, 2);
   assert.deepEqual([...g.players.values()].map(p => p.score), [5, 3, 3, 3]);
+});
+
+// ==================== みんなが 公平に（2026-12-24「ゲーム性を上げて みんなが公平に戦えるように」） ====================
+// まえの 乱数は、末尾だけ ちがう たね（…_cpu_p0 と …_cpu_p1）の 出力の ずれが どの 試合でも 0.4587 に きまっていて、
+// CPU どうしの えらびかたが つながっていた（CPU だけの 3人で 2ばんめの 席が 39% 勝った）
+test('seeds that differ only at the end give unrelated numbers, so CPU choices are not tied together', () => {
+  const bins = Array(10).fill(0);
+  for (let s = 0; s < 400; s++) {
+    const a = new SeededRandom(`g${s}_3_cpu_p0`).next(), b = new SeededRandom(`g${s}_3_cpu_p1`).next();
+    assert.ok(a >= 0 && a < 1 && b >= 0 && b < 1);
+    bins[Math.floor(((b - a + 1) % 1) * 10)]++;
+  }
+  assert.ok(bins.every(k => k >= 20 && k <= 60), `offsets per tenth: ${bins.join(' ')}`);
+  assert.deepEqual([1, 2, 3].map(() => new SeededRandom('same').next()), Array(3).fill(new SeededRandom('same').next()));
+});
+
+test('all-CPU games: every seat wins about equally often', () => {
+  for (const [n, games] of [[3, 600], [5, 400]]) {
+    const won = Array(n).fill(0);
+    for (let s = 0; s < games; s++) {
+      const g = new GameManager();
+      g.setupGame(Array.from({ length: n }, (_, i) => ({ name: `P${i}`, isCPU: true })), GameManager.mapSizeFor(n), { seed: `seat${n}_${s}`, maxTurns: 8 });
+      for (let t = 0; t < 8; t++) { g.applyMoves(g.computeAutoMoves()); g.resolveTurn(g.decideCPUActions()); }
+      g.applyBonusAwards();
+      const top = Math.max(...[...g.players.values()].map(p => p.score));
+      const winners = [...g.players.keys()].filter(id => g.players.get(id).score === top);
+      for (const id of winners) won[+id.slice(1)] += 1 / winners.length;
+    }
+    const share = won.map(w => w / games);
+    assert.ok(share.every(x => Math.abs(x - 1 / n) <= 0.045), `${n} players: ${share.map(x => (x * 100).toFixed(1)).join('/')}%`);
+  }
+});
+
+test('a CPU facing two foes in the same state aims at both of them, not always the first direction', () => {
+  const g = makeGame([{ pos: { x: 3, y: 3 }, isCPU: true, ammo: 2 }, { pos: { x: 3, y: 0 } }, { pos: { x: 6, y: 3 } }]);
+  const dirs = { up: 0, right: 0 };
+  for (let s = 0; s < 300; s++) {
+    const a = g.getCPUAction('p0', new SeededRandom('aimtie' + s));
+    if (a.direction) dirs[a.direction]++;
+  }
+  const shots = dirs.up + dirs.right;
+  assert.ok(shots > 50 && dirs.up > 0.3 * shots && dirs.right > 0.3 * shots, JSON.stringify(dirs));
+});
+
+// ボーナス賞（うちまくり・まもり名人・ドンマイ）は 称号だけに。⭐ を くばると、2人の 試合では 賞の ⭐（3.4）が
+// ふつうの 6ターン（2.5）より 多く、当てられた人や まもってばかりの人が 1位に なった（3人以上で 25〜34% の 試合で 1位が かわった）
+test('bonus awards are titles only: they no longer change ⭐, but でか⭐ still gives ⭐+3', () => {
+  const g = makeGame([0, 1, 2].map(x => ({ pos: { x, y: 0 } })));
+  g.gimmicks = GameManager.gimmicksFrom({ bigStar: true });
+  Object.assign(g.players.get('p0'), { shotCount: 3, hitCount: 0, score: 2 });
+  Object.assign(g.players.get('p1'), { shotCount: 1, hitCount: 4, score: 1 });
+  g.bigStarHolder = 'p2';
+  const awards = g.applyBonusAwards();
+  assert.deepEqual(awards.map(a => [a.key, a.winners, a.points]), [['shots', ['p0'], 0], ['hits', ['p1'], 0], ['bigStar', ['p2'], 3]]);
+  assert.deepEqual(['p0', 'p1', 'p2'].map(id => g.players.get(id).score), [2, 1, 3]);
+});
+
+// ラストスパートの 当たりは ⭐3 → ⭐2（1いに 当てたら +1 は そのまま）。⭐3 だと さいごの 1回の 当たり（1いに 4）が
+// ふだんの 差（1〜2）より ずっと 大きく、スパート前に 2つ リードしていても 2人で 50% しか 勝てなかった
+test('a hit in the last spurt is worth ⭐2, plus 1 for hitting the 1st-place player', () => {
+  const g = makeGame([{ pos: { x: 0, y: 3 } }, { pos: { x: 3, y: 3 } }, { pos: { x: 0, y: 6 } }]);
+  g.maxTurns = 8; g.currentTurn = 6;
+  g.players.get('p1').score = 2;
+  const r = g.resolveTurn(act({ p0: { type: 'shoot', direction: 'right' }, p2: { type: 'shoot', direction: 'up' }, p1: { type: 'charge' } }));
+  assert.deepEqual(r.hits.filter(h => h.kind === 'hit').map(h => [h.shooterId, h.targetId, h.points]).sort(), [['p0', 'p1', 3], ['p2', 'p0', 2]]);
+});
+
+// 3人・5人で 2人と 向かい合う「まんなか」は、まんなかに なった 回数が 少ない人から。同じなら ⭐ が 少ない人
+// （さいごの ターンの まんなかは ほかの人より よく 勝つ：5人で 25% と 17〜20%）
+test('the player in the middle of a three is someone who has been in the middle least, and then the one with fewer ⭐', () => {
+  for (let s = 0; s < 40; s++) {
+    const g = new GameManager();
+    g.setupGame(humans(3), 6, { seed: `hub${s}`, maxTurns: 8 });
+    g.currentTurn = 7;
+    const scores = [[2, 0, 1], [0, 3, 3], [4, 4, 1]][s % 3];
+    scores.forEach((sc, i) => { g.players.get(`p${i}`).score = sc; });
+    const hubs = [[1, 0, 0], [0, 0, 0], [0, 1, 1], [1, 0, 1]][s % 4];
+    hubs.forEach((h, i) => { g.players.get(`p${i}`).hubCount = h; });
+    const after = g.afterMoves(g.computeAutoMoves());
+    const mid = [...after.keys()].filter(id => g.getAlignedOpponents(id, after).length >= 2);
+    const pool = [0, 1, 2].filter(i => hubs[i] === Math.min(...hubs));
+    const low = Math.min(...pool.map(i => scores[i]));
+    assert.equal(mid.length, 1, `seed hub${s}`);
+    assert.ok(pool.filter(i => scores[i] === low).includes(+mid[0].slice(1)), `seed hub${s}: ${mid[0]} in the middle, scores ${scores}, middles so far ${hubs}`);
+  }
+});
+
+test('applyMoves counts the turns each player stood in the middle', () => {
+  const g = makeGame([{ pos: { x: 3, y: 3 } }, { pos: { x: 3, y: 0 } }, { pos: { x: 6, y: 3 } }]);
+  assert.deepEqual([...g.players.values()].map(p => p.hubCount), [0, 0, 0]);
+  g.applyMoves(new Map());
+  g.applyMoves(new Map());
+  assert.deepEqual([...g.players.values()].map(p => p.hubCount), [2, 0, 0]);
 });
